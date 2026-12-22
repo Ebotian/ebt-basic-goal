@@ -1,5 +1,6 @@
 // L0b: Pure RVTM, VCRM (IADT), and High-Cohesion / Low-Coupling derivations.
 // All metrics derive strictly from single-source spec/ and state/ metadata.
+// Ordering uses strict (ts, seq) — never probe ID tie-breaking.
 // No internal imports (keeps lib/ strictly acyclic).
 
 #let _dedup(items) = {
@@ -18,13 +19,17 @@
   owner.split("::").first()
 }
 
-// Find chronologically latest probe whose targets include target-id.
-// Strict ISO 8601 basic UTC (YYYYMMDDTHHMMSSZ) guarantees lexicographic == chronological order.
+// Strict chronological ordering by (ISO 8601 basic UTC ts, integer seq).
+#let is-newer-probe(a, b) = {
+  a.ts > b.ts or (a.ts == b.ts and a.seq > b.seq)
+}
+
+// Find chronologically latest probe whose targets explicitly include target-id.
 #let latest-probe-for(target-id, probes) = {
   let best = none
   for p in probes {
     if target-id in p.targets {
-      if best == none or p.ts > best.ts or (p.ts == best.ts and p.id > best.id) {
+      if best == none or is-newer-probe(p, best) {
         best = p
       }
     }
@@ -32,26 +37,46 @@
   best
 }
 
-// Find chronologically latest probe targeting any ID in target-ids.
-#let latest-probe-for-any(target-ids, probes) = {
-  let best = none
-  for p in probes {
-    let hit = false
-    for tid in target-ids {
-      if tid in p.targets {
-        hit = true
-      }
-    }
-    if hit {
-      if best == none or p.ts > best.ts or (p.ts == best.ts and p.id > best.id) {
-        best = p
-      }
+// Evaluate direct requirement probe status ONLY from probes targeting req.id.
+// Never borrows TODO-only probes to pass or override a requirement.
+// Status values: "pass" | "fail" | "skip" | "stale" | "untested".
+#let latest-direct-req-probe(req, probes) = {
+  let latest-any = latest-probe-for(req.id, probes)
+  if latest-any == none {
+    (
+      probe: none,
+      status: "untested",
+      matched: false,
+    )
+  } else {
+    let matched = (
+      latest-any.cmd.trim() != ""
+      and latest-any.cmd.trim() == req.probe.trim()
+      and latest-any.probe_rev == req.probe_rev
+    )
+    if latest-any.status == "fail" {
+      (
+        probe: latest-any,
+        status: "fail",
+        matched: matched,
+      )
+    } else if not matched {
+      (
+        probe: latest-any,
+        status: "stale",
+        matched: false,
+      )
+    } else {
+      (
+        probe: latest-any,
+        status: latest-any.status,
+        matched: true,
+      )
     }
   }
-  best
 }
 
-// Verification Cross-Reference Matrix (VCRM): req-code x RFC2119 x IADT x level x probe.
+// Verification Cross-Reference Matrix (VCRM): req-code x RFC2119 x IADT x level x rev x probe.
 #let derive-vcrm(reqs) = {
   reqs.map(r => {
     let vm = r.verify_method
@@ -63,21 +88,22 @@
       D: "D" in vm,
       T: "T" in vm,
       verify_level: r.verify_level,
+      probe_rev: r.probe_rev,
       probe: r.probe,
     )
   })
 }
 
 // Requirements Verification Traceability Matrix (RVTM):
-// Goal -> req-code -> Module/Fn (owner) -> TODO -> latest Probe status.
+// Goal -> req-code -> Module/Fn (owner) -> TODO -> direct latest Probe (declared vs executed).
 #let derive-rvtm(reqs, todos, probes) = {
   reqs.map(r => {
     let owner-mods = _dedup(r.owners.map(o => owner-module(o)))
     let covering-todos = todos.filter(t => r.id in t.reqs)
     let todo-ids = covering-todos.map(t => t.id)
     let todo-statuses = covering-todos.map(t => t.status)
-    let probe-targets = (r.id, ..todo-ids)
-    let latest = latest-probe-for-any(probe-targets, probes)
+    let dp = latest-direct-req-probe(r, probes)
+    let p = dp.probe
     (
       req_id: r.id,
       goal: r.goal,
@@ -89,9 +115,16 @@
       verify_methods: r.verify_method,
       todo_ids: todo-ids,
       todo_statuses: todo-statuses,
-      latest_probe_id: if latest != none { latest.id } else { none },
-      latest_probe_ts: if latest != none { latest.ts } else { none },
-      latest_status: if latest != none { latest.status } else { "untested" },
+      declared_cmd: r.probe,
+      declared_rev: r.probe_rev,
+      executed_cmd: if p != none { p.cmd } else { none },
+      executed_rev: if p != none { p.probe_rev } else { none },
+      cmd_matched: dp.matched,
+      latest_probe_id: if p != none { p.id } else { none },
+      latest_probe_ts: if p != none { p.ts } else { none },
+      latest_probe_seq: if p != none { p.seq } else { none },
+      latest_status: dp.status,
+      // Keep probe_cmd alias for backwards compatibility with consumers expecting declared command.
       probe_cmd: r.probe,
     )
   })

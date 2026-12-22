@@ -36,21 +36,23 @@ Apply four default search priors to core target-program operators:
 - **Rolling > Static** (online/streaming/bounded sliding window, incremental $s_{t+1} = F(s_t, x_t)$)
 - **Continuous > Discrete** (continuous relaxation, smooth kernels, monotonic/differentiable tuning)
 
-Any deviation from a prior (`mode: "deviated"`) **MUST** include a non-empty quantified `justification` (complexity bound, hard invariant, or probe measurement).
+Any deviation from a prior (`mode: "deviated"`) **MUST** include a structured `basis` (`complexity | probe | invariant | budget`), substantive `justification` (non-placeholder, `>= 12` chars), and cited `evidence` IDs (required for `complexity`, `probe`, `budget`). Typst checks structure; human/peer review checks semantic soundness.
 
 ### 3. Structural Invariants & Auto-Derived RVTM / VCRM
-- **Dual Strict DAG**: file/module dependency graph AND function call graph MUST be acyclic (`kahn-check`).
-- **Monotonic Layered Abstraction (Anti-Flat)**: every module belongs to a ranked layer (`L0 < L1 < ... < Lk`); `L0` has zero efferent dependencies; upward dependencies are hard errors; flat layouts trigger errors/warnings.
+- **Dual Strict DAG (exact SCC cycle diagnostics)**: file/module dependency graph AND function call graph MUST be acyclic; iterative Kosaraju SCC isolates exact cycle members without blaming downstream acyclic tail nodes.
+- **Monotonic Layered Abstraction (Anti-Flat)**: every layer has a unique non-negative integer rank (`L0 < L1 < ... < Lk`); `L0` has zero efferent dependencies; upward dependencies are hard errors; flat layouts trigger errors/warnings; duplicate function names within a module are hard errors.
+- **Global ID Uniqueness & Non-Empty Plan**: IDs are unique across all 9 entity tables; empty projects fail closed unless populated (zero mandatory requirements require an explicit `#delta(kind: "scope", ...)` targeting a goal).
 - **High Cohesion / Low Coupling**: single-source specs auto-derive:
-  - **VCRM** (`req-code` × RFC 2119 × `I/A/D/T` × verify level × probe)
-  - **RVTM** (`Goal` → `req-code` → `Module/Fn` → `TODO` → latest `probe-run`)
+  - **VCRM** (`req-code` × RFC 2119 × `I/A/D/T` × verify level × `probe-rev` × declared probe)
+  - **RVTM** (`Goal` → `req-code` → `Module/Fn` → `TODO` → direct latest `probe-run`, displaying both **declared** and **executed** command/`rev`)
   - Diagnostics: **Requirement Scatter**, **Afferent/Efferent Coupling** ($C_a, C_e$), **Instability** ($I = C_e / (C_a + C_e)$), and **Intra-module Cohesion**.
 
-### 4. Document Contract
+### 4. Document Contract & Traceable Probes
 - **Content priority**: Mathematical / Formal > Code-as-IaC > Structured KV-pair > minimal prose.
-- **Normative form**: RFC 2119 keywords + unique `req-code`, machine-introspectable via Typst compiler AST (`typst eval --in`).
-- **4-Source evidence intake**: `code` (repo inspection), `paper` (literature/specs), `probe` (executed tests/benchmarks), `oss` (existing open-source comparison).
-- **Separated static spec vs. dynamic state**: `spec/` changes infrequently (tracked with `#delta` in `state/changelog.typ`); `state/` updates incrementally during implementation.
+- **Normative form**: RFC 2119 keywords + globally unique `req-code`, machine-introspectable via Typst compiler AST (`typst eval --in`).
+- **Fixed 4-Source evidence per goal**: every `#goal` MUST link all four kinds (`code`, `paper`, `probe`, `oss`) via `evidence.goals`.
+- **Safe-by-default probe records**: `#probe-run` defaults `status: ""` (fails unless explicitly `pass | fail | skip`), requires non-empty `cmd` for `pass`/`fail` (and `note` for `skip`), validates real Gregorian UTC timestamps (`YYYYMMDDTHHMMSSZ`), enforces unique `(target, ts, seq)` ordering, and requires direct command-matching & `probe-rev`-matching probes for requirements. External test/benchmark commands enforce numeric pass/fail thresholds; `#probe-run.artifact` points to raw logs; `metrics` KV fields are structured reporting metadata.
+- **Separated static spec vs. dynamic state**: `assets/template/` is a clean fail-closed starter; `assets/example/` holds a worked reference example (`spec/` + `state/`).
 
 ## Quick Verification Commands
 
@@ -58,28 +60,37 @@ Inside any `<YYYYMMDDTHHMMSSZ>-todo/` directory:
 
 ```bash
 # Pre-execution static gate (must pass before writing production code)
-typst eval --in main.typ --input phase=pre \
-  '{ let r = query(<check-report>).first().value; assert(r.ok, message: r.errors.join("\n")); r }' --pretty
+typst eval --in main.typ --input phase=pre '{
+  let r = query(<check-report>).first().value
+  if not r.ok { panic((r.errors + r.warnings).join("\n")) }
+  r
+}' --pretty
 
-# In-flight dynamic sync gate (enforces verified TODOs have passing latest probes & verified deps)
-typst eval --in main.typ --input phase=sync \
-  '{ let r = query(<check-report>).first().value; assert(r.ok, message: r.errors.join("\n")); r }' --pretty
+# In-flight dynamic sync gate
+typst eval --in main.typ --input phase=sync '{
+  let r = query(<check-report>).first().value
+  if not r.ok { panic((r.errors + r.warnings).join("\n")) }
+  r
+}' --pretty
 
 # Strict mode (warnings also fail)
-typst eval --in main.typ --input phase=sync --input strict=true \
-  '{ let r = query(<check-report>).first().value; assert(r.ok, message: r.errors.join("\n") + "\n" + r.warnings.join("\n")); r }' --pretty
+typst eval --in main.typ --input phase=sync --input strict=true '{
+  let r = query(<check-report>).first().value
+  if not r.ok { panic((r.errors + r.warnings).join("\n")) }
+  r
+}' --pretty
 
-# Closure gate before delivery
-typst eval --in main.typ --input phase=post \
-  '{ let r = query(<check-report>).first().value; assert(r.ok, message: r.errors.join("\n")); r }' --pretty
+# Closure gate + phase-matched PDF archive (never renders PRE PASS on unverified POST)
+typst eval --in main.typ --input phase=post '{
+  let r = query(<check-report>).first().value
+  if not r.ok { panic((r.errors + r.warnings).join("\n")) }
+  r
+}' --pretty && typst compile main.typ --input phase=post report.pdf
 
 # Extract derived matrices as JSON
 typst eval --in main.typ 'query(<rvtm>).first().value' --pretty
 typst eval --in main.typ 'query(<vcrm>).first().value' --pretty
 typst eval --in main.typ 'query(<metrics>).first().value' --pretty
-
-# Compile archived PDF with live dashboard, VCRM, RVTM & coupling tables
-typst compile main.typ report.pdf
 ```
 
 ## Repository Structure
@@ -96,11 +107,12 @@ ebt-basic-goal/
         │   ├── rvtm-vcrm.md
         │   └── typst-eval.md
         └── assets/
-            └── template/
-                ├── main.typ
-                ├── lib/        # schema.typ, graph.typ, rvtm.typ, checks.typ
-                ├── spec/       # 00-goal, 10-evidence, 20-algorithm, 30-topology, 40-requirements
-                └── state/      # todo.typ, probes.typ, changelog.typ
+            ├── template/       # Clean fail-closed starter (main.typ + lib/ + blank spec/ & state/)
+            │   ├── main.typ
+            │   ├── lib/        # schema.typ, graph.typ, rvtm.typ, checks.typ
+            │   ├── spec/       # Blank starter scaffolds
+            │   └── state/      # Blank starter scaffolds
+            └── example/        # Worked streaming KLL quantile reference (spec/ + state/ only)
 ```
 
 ## License

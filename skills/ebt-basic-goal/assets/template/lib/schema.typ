@@ -42,6 +42,7 @@
   }
 ]
 
+// 4-source evidence kinds are fixed and enforced per goal by lib/checks.typ.
 #let goal(
   id: "",
   title: "",
@@ -49,7 +50,6 @@
   space-budget: "",
   snr-runtime: "",
   snr-static: "",
-  evidence-kinds: ("code", "paper", "probe", "oss"),
   tradeoffs: (),
   body: none,
 ) = {
@@ -60,7 +60,6 @@
     space_budget: space-budget,
     snr_runtime: snr-runtime,
     snr_static: snr-static,
-    evidence_kinds: _norm-array(evidence-kinds),
     tradeoffs: _norm-array(tradeoffs),
   )
   [
@@ -71,7 +70,7 @@
         ("Space Budget", space-budget),
         ("SNR (Runtime)", snr-runtime),
         ("SNR (Static)", snr-static),
-        ("Required Evidence", _norm-array(evidence-kinds).join(", ")),
+        ("Required Evidence", "code, paper, probe, oss (fixed)"),
         ..if _norm-array(tradeoffs).len() > 0 { (("Trade-offs", _norm-array(tradeoffs).join(" | ")),) } else { () },
       ))
       #if body != none {
@@ -85,13 +84,16 @@
 #let evidence(
   id: "",
   kind: "",
+  goals: (),
   source: "",
   summary: "",
   metrics: (:),
 ) = {
+  let gs = _norm-array(goals)
   let rec = (
     id: id,
     kind: kind,
+    goals: gs,
     source: source,
     summary: summary,
     metrics: metrics,
@@ -99,7 +101,10 @@
   [
     #metadata(rec) <evidence>
     #_card("EV:" + upper(kind), id, source, accent: rgb("#2d6a4f"))[
-      #summary
+      #_kv-grid((
+        ("Goals", if gs.len() > 0 { raw(gs.join(", ")) } else { "—" }),
+        ("Summary", summary),
+      ))
       #if metrics.len() > 0 {
         v(2pt)
         text(size: 7.8pt, fill: luma(70), raw(metrics.pairs().map(((k, v)) => k + "=" + str(v)).join("  ")))
@@ -119,25 +124,47 @@
   body: none,
 ) = {
   let ev = _norm-array(evidence)
+  // Normalize prior entries so optional fields remain JSON-serializable.
+  let norm-priors = (:)
+  for (k, v) in priors.pairs() {
+    norm-priors.insert(k, (
+      mode: v.at("mode", default: ""),
+      spec: v.at("spec", default: ""),
+      basis: v.at("basis", default: ""),
+      evidence: _norm-array(v.at("evidence", default: ())),
+      justification: v.at("justification", default: ""),
+    ))
+  }
   let rec = (
     id: id,
     name: name,
     domain: domain,
     complexity: complexity,
     error_bound: error-bound,
-    priors: priors,
+    priors: norm-priors,
     evidence: ev,
   )
-  let prior-rows = priors.pairs().map(((k, v)) => (
-    raw(k),
-    text(
-      weight: "bold",
-      fill: if v.at("mode", default: "") == "adopted" { rgb("#2d6a4f") } else { rgb("#9c4221") },
-      upper(v.at("mode", default: "missing")),
-    ),
-    v.at("spec", default: ""),
-    v.at("justification", default: ""),
-  ))
+  let prior-rows = norm-priors.pairs().map(((k, v)) => {
+    let just-cell = if v.mode == "deviated" {
+      let prefix = (
+        if v.basis != "" { "[" + v.basis + "]" } else { "" },
+        if v.evidence.len() > 0 { "(" + v.evidence.join(", ") + ")" } else { "" },
+      ).filter(x => x != "").join(" ")
+      if prefix != "" { [#raw(prefix) — #v.justification] } else { v.justification }
+    } else {
+      v.justification
+    }
+    (
+      raw(k),
+      text(
+        weight: "bold",
+        fill: if v.mode == "adopted" { rgb("#2d6a4f") } else { rgb("#9c4221") },
+        upper(if v.mode != "" { v.mode } else { "missing" }),
+      ),
+      v.spec,
+      just-cell,
+    )
+  })
   [
     #metadata(rec) <algo>
     #_card("ALGO", id, name + " (" + domain + ")", accent: rgb("#3c096c"))[
@@ -149,11 +176,11 @@
       #if prior-rows.len() > 0 {
         v(3pt)
         table(
-          columns: (auto, auto, 1.2fr, 1.5fr),
+          columns: (auto, auto, 1.2fr, 1.6fr),
           stroke: 0.4pt + luma(210),
           inset: 4pt,
           fill: (x, y) => if y == 0 { luma(242) } else { none },
-          table.header([*Prior*], [*Mode*], [*Spec*], [*Justification / Bound*]),
+          table.header([*Prior*], [*Mode*], [*Spec*], [*Basis / Evidence / Justification*]),
           ..prior-rows.flatten(),
         )
       }
@@ -233,6 +260,7 @@
   verify-method: ("T",),
   verify-level: "unit",
   probe: "",
+  probe-rev: 1,
   metrics: (:),
 ) = {
   let vm = _norm-array(verify-method)
@@ -249,6 +277,7 @@
     verify_method: vm,
     verify_level: verify-level,
     probe: probe,
+    probe_rev: probe-rev,
     metrics: metrics,
   )
   let rfc-color = if rfc in ("MUST", "MUST NOT", "SHALL", "SHALL NOT", "REQUIRED") {
@@ -267,7 +296,7 @@
         ("Owners", if own.len() > 0 { raw(own.join(", ")) } else { "—" }),
         ("Algo", if algo != none { raw(algo) } else { "—" }),
         ("Evidence", if ev.len() > 0 { raw(ev.join(", ")) } else { "—" }),
-        ("Verify", raw("IADT=" + vm.join(",") + "  level=" + verify-level)),
+        ("Verify", raw("IADT=" + vm.join(",") + "  level=" + verify-level + "  rev=" + str(probe-rev))),
         ("Probe", if probe != "" { raw(probe) } else { "—" }),
       ))
     ]
@@ -310,12 +339,16 @@
   ]
 }
 
+// Safe-by-default: status defaults to "" (fails validation unless explicitly pass|fail|skip).
 #let probe-run(
   id: "",
   ts: "",
+  seq: 0,
   targets: (),
   cmd: "",
-  status: "pass",
+  probe-rev: 1,
+  status: "",
+  artifact: "",
   metrics: (:),
   note: "",
 ) = {
@@ -323,9 +356,12 @@
   let rec = (
     id: id,
     ts: ts,
+    seq: seq,
     targets: tg,
     cmd: cmd,
+    probe_rev: probe-rev,
     status: status,
+    artifact: artifact,
     metrics: metrics,
     note: note,
   )
@@ -334,10 +370,11 @@
     else { rgb("#718096") }
   [
     #metadata(rec) <probe-run>
-    #_card("PROBE:" + upper(status), id, ts, accent: pcol)[
+    #_card("PROBE:" + upper(if status != "" { status } else { "missing" }), id, ts + "#" + str(seq) + " (rev " + str(probe-rev) + ")", accent: pcol)[
       #_kv-grid((
         ("Targets", if tg.len() > 0 { raw(tg.join(", ")) } else { "—" }),
-        ("Cmd", raw(cmd)),
+        ("Cmd", if cmd != "" { raw(cmd) } else { "—" }),
+        ..if artifact != "" { (("Artifact", raw(artifact)),) } else { () },
         ..if metrics.len() > 0 { (("Metrics", raw(metrics.pairs().map(((k, v)) => k + "=" + str(v)).join("  "))),) } else { () },
         ..if note != "" { (("Note", note),) } else { () },
       ))

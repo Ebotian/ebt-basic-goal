@@ -2,7 +2,7 @@
 // Zero external dependencies. Invoked inside ONE #context block in main.typ.
 
 #import "graph.typ": dedup-arr, kahn-check, parent-dir, path-depth
-#import "rvtm.typ": owner-module, latest-probe-for, latest-probe-for-any, derive-vcrm, derive-rvtm, derive-coupling-metrics
+#import "rvtm.typ": owner-module, latest-probe-for, derive-vcrm, derive-rvtm, derive-coupling-metrics
 
 #let RFC2119 = (
   "MUST", "MUST NOT", "SHALL", "SHALL NOT",
@@ -14,24 +14,53 @@
 #let EVIDENCE-KINDS = ("code", "paper", "probe", "oss")
 #let PRIOR-KEYS = ("parallel", "probabilistic", "rolling", "continuous")
 #let PRIOR-MODES = ("adopted", "deviated")
+#let DEVIATION-BASES = ("complexity", "probe", "invariant", "budget")
+#let EVIDENCED-BASES = ("complexity", "probe", "budget")
+#let BANNED-JUSTIFICATIONS = ("simpler", "simple", "easier", "easy", "tbd", "todo", "n/a", "none", "later")
 #let TODO-STATUSES = ("pending", "active", "blocked", "verified", "dropped")
 #let PROBE-STATUSES = ("pass", "fail", "skip")
 #let DELTA-KINDS = ("amend", "scope", "tradeoff", "prune")
 #let UTC-RE = regex("^[0-9]{8}T[0-9]{6}Z$")
 
-#let _check-unique-ids(kind, items, errors) = {
+// Strict Gregorian calendar + clock check for ISO 8601 basic UTC (YYYYMMDDTHHMMSSZ).
+#let is-valid-utc(ts) = {
+  if type(ts) != str or ts.match(UTC-RE) == none {
+    false
+  } else {
+    let y = int(ts.slice(0, 4))
+    let mo = int(ts.slice(4, 6))
+    let d = int(ts.slice(6, 8))
+    let hh = int(ts.slice(9, 11))
+    let mm = int(ts.slice(11, 13))
+    let ss = int(ts.slice(13, 15))
+    let leap = (calc.rem(y, 4) == 0 and calc.rem(y, 100) != 0) or calc.rem(y, 400) == 0
+    if mo < 1 or mo > 12 {
+      false
+    } else {
+      let max-days = (31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+      d >= 1 and d <= max-days.at(mo - 1) and hh >= 0 and hh <= 23 and mm >= 0 and mm <= 59 and ss >= 0 and ss <= 59
+    }
+  }
+}
+
+#let _check-unique-ids(kind, items, errors, global-owner) = {
   let seen = (:)
   for it in items {
     let id = it.id
-    if id == "" {
+    if type(id) != str or id.trim() == "" {
       errors.push(kind + ": empty id")
     } else if id in seen {
       errors.push(kind + ": duplicate id '" + id + "'")
     } else {
       seen.insert(id, true)
+      if id in global-owner {
+        errors.push("global ID collision: '" + id + "' used by both '" + global-owner.at(id) + "' and '" + kind + "'")
+      } else {
+        global-owner.insert(id, kind)
+      }
     }
   }
-  (errors, seen)
+  (errors, seen, global-owner)
 }
 
 #let evaluate-all(
@@ -55,39 +84,60 @@
     errors.push("invalid phase '" + str(phase) + "' (expected pre|sync|post)")
   }
 
-  // 2. ID uniqueness across every entity table
-  let (e1, goal-map) = _check-unique-ids("goal", goals, errors); errors = e1
-  let (e2, ev-map) = _check-unique-ids("evidence", evidences, errors); errors = e2
-  let (e3, algo-map) = _check-unique-ids("algo", algos, errors); errors = e3
-  let (e4, layer-map) = _check-unique-ids("layer", layers, errors); errors = e4
-  let (e5, mod-map) = _check-unique-ids("module", modules, errors); errors = e5
-  let (e6, req-map) = _check-unique-ids("req", reqs, errors); errors = e6
-  let (e7, todo-map) = _check-unique-ids("todo", todos, errors); errors = e7
-  let (e8, probe-map) = _check-unique-ids("probe-run", probes, errors); errors = e8
-  let (e9, delta-map) = _check-unique-ids("delta", deltas, errors); errors = e9
+  // 2. Global ID uniqueness across ALL 9 entity tables
+  let global-owner = (:)
+  let (e1, goal-map, go1) = _check-unique-ids("goal", goals, errors, global-owner); errors = e1; global-owner = go1
+  let (e2, ev-map, go2) = _check-unique-ids("evidence", evidences, errors, global-owner); errors = e2; global-owner = go2
+  let (e3, algo-map, go3) = _check-unique-ids("algo", algos, errors, global-owner); errors = e3; global-owner = go3
+  let (e4, layer-map, go4) = _check-unique-ids("layer", layers, errors, global-owner); errors = e4; global-owner = go4
+  let (e5, mod-map, go5) = _check-unique-ids("module", modules, errors, global-owner); errors = e5; global-owner = go5
+  let (e6, req-map, go6) = _check-unique-ids("req", reqs, errors, global-owner); errors = e6; global-owner = go6
+  let (e7, todo-map, go7) = _check-unique-ids("todo", todos, errors, global-owner); errors = e7; global-owner = go7
+  let (e8, probe-map, go8) = _check-unique-ids("probe-run", probes, errors, global-owner); errors = e8; global-owner = go8
+  let (e9, delta-map, go9) = _check-unique-ids("delta", deltas, errors, global-owner); errors = e9; global-owner = go9
 
-  let all-known-ids = (:)
-  for m in (goal-map, ev-map, algo-map, layer-map, mod-map, req-map, todo-map, probe-map, delta-map) {
-    for k in m.keys() {
-      all-known-ids.insert(k, true)
+  // 3. Non-empty project invariants (fail closed on empty starter/plan)
+  if goals.len() == 0 {
+    errors.push("project must define at least one #goal")
+  }
+  if modules.len() == 0 {
+    errors.push("project must define at least one #module")
+  }
+  if reqs.len() == 0 {
+    errors.push("project must define at least one #req")
+  }
+
+  // Lookup dicts + layer rank / module function uniqueness checks
+  let layer-by-id = (:)
+  let rank-owner = (:)
+  for l in layers {
+    layer-by-id.insert(l.id, l)
+    if type(l.rank) != int or l.rank < 0 {
+      errors.push("layer '" + l.id + "': rank must be a non-negative integer (got " + str(l.rank) + ")")
+    } else if str(l.rank) in rank-owner {
+      errors.push("layer '" + l.id + "': duplicate rank " + str(l.rank) + " (already used by '" + rank-owner.at(str(l.rank)) + "')")
+    } else {
+      rank-owner.insert(str(l.rank), l.id)
     }
   }
 
-  // Lookup dicts for fast validation
-  let layer-by-id = (:)
-  for l in layers {
-    layer-by-id.insert(l.id, l)
-  }
   let mod-by-id = (:)
   let mod-fns-map = (:)
   for m in modules {
     mod-by-id.insert(m.id, m)
     let fset = (:)
     for f in m.fns {
-      fset.insert(f.name, true)
+      if type(f.name) != str or f.name.trim() == "" {
+        errors.push("module '" + m.id + "': function has empty name")
+      } else if f.name in fset {
+        errors.push("module '" + m.id + "': duplicate function name '" + f.name + "'")
+      } else {
+        fset.insert(f.name, true)
+      }
     }
     mod-fns-map.insert(m.id, fset)
   }
+
   let req-by-id = (:)
   for r in reqs {
     req-by-id.insert(r.id, r)
@@ -97,15 +147,44 @@
     todo-by-id.insert(t.id, t)
   }
 
-  // 3. Enums & ISO 8601 basic UTC timestamps
-  for ev in evidences {
-    if ev.kind not in EVIDENCE-KINDS {
-      errors.push("evidence '" + ev.id + "': invalid kind '" + ev.kind + "'")
+  // 4. Enums, non-hollow goals, probe fields, strict UTC timestamps & tie-conflict check
+  for g in goals {
+    for (fld, val) in (
+      ("title", g.title),
+      ("time-budget", g.time_budget),
+      ("space-budget", g.space_budget),
+      ("snr-runtime", g.snr_runtime),
+      ("snr-static", g.snr_static),
+    ) {
+      if type(val) != str or val.trim() == "" {
+        errors.push("goal '" + g.id + "': field '" + fld + "' must be non-empty")
+      }
     }
   }
+
+  for ev in evidences {
+    if ev.kind not in EVIDENCE-KINDS {
+      errors.push("evidence '" + ev.id + "': invalid kind '" + str(ev.kind) + "'")
+    }
+    if ev.source.trim() == "" {
+      errors.push("evidence '" + ev.id + "': source must be non-empty")
+    }
+    if ev.summary.trim() == "" {
+      errors.push("evidence '" + ev.id + "': summary must be non-empty")
+    }
+    if ev.goals.len() == 0 {
+      errors.push("evidence '" + ev.id + "': must link at least one goal via goals:")
+    }
+    for gid in ev.goals {
+      if gid not in goal-map {
+        errors.push("evidence '" + ev.id + "': unknown goal '" + str(gid) + "'")
+      }
+    }
+  }
+
   for r in reqs {
     if r.rfc not in RFC2119 {
-      errors.push("req '" + r.id + "': invalid RFC2119 keyword '" + r.rfc + "'")
+      errors.push("req '" + r.id + "': invalid RFC2119 keyword '" + str(r.rfc) + "'")
     }
     if r.verify_method.len() == 0 {
       errors.push("req '" + r.id + "': empty verify_method (must use I/A/D/T)")
@@ -115,45 +194,74 @@
         errors.push("req '" + r.id + "': invalid verify_method '" + str(vm) + "' (expected I|A|D|T)")
       }
     }
-  }
-  for t in todos {
-    if t.status not in TODO-STATUSES {
-      errors.push("todo '" + t.id + "': invalid status '" + t.status + "'")
-    }
-  }
-  for p in probes {
-    if p.status not in PROBE-STATUSES {
-      errors.push("probe-run '" + p.id + "': invalid status '" + p.status + "'")
-    }
-    if p.ts.match(UTC-RE) == none {
-      errors.push("probe-run '" + p.id + "': ts '" + p.ts + "' must match ISO 8601 basic UTC YYYYMMDDTHHMMSSZ")
-    }
-  }
-  for d in deltas {
-    if d.kind not in DELTA-KINDS {
-      errors.push("delta '" + d.id + "': invalid kind '" + d.kind + "'")
-    }
-    if d.ts.match(UTC-RE) == none {
-      errors.push("delta '" + d.id + "': ts '" + d.ts + "' must match ISO 8601 basic UTC YYYYMMDDTHHMMSSZ")
+    if type(r.probe_rev) != int or r.probe_rev < 1 {
+      errors.push("req '" + r.id + "': probe-rev must be an integer >= 1 (got " + str(r.probe_rev) + ")")
     }
   }
 
-  // 4. Evidence 4-source completeness per goal
-  let present-ev-kinds = (:)
-  for ev in evidences {
-    present-ev-kinds.insert(ev.kind, true)
+  for t in todos {
+    if t.status not in TODO-STATUSES {
+      errors.push("todo '" + t.id + "': invalid status '" + str(t.status) + "'")
+    }
   }
-  for g in goals {
-    for k in g.evidence_kinds {
-      if k not in EVIDENCE-KINDS {
-        errors.push("goal '" + g.id + "': unknown required evidence kind '" + str(k) + "'")
-      } else if k not in present-ev-kinds {
-        errors.push("goal '" + g.id + "': missing required evidence kind '" + k + "'")
+
+  let probe-slot-owner = (:)
+  for p in probes {
+    if p.status not in PROBE-STATUSES {
+      errors.push("probe-run '" + p.id + "': invalid status '" + str(p.status) + "' (must explicitly set pass|fail|skip)")
+    }
+    if not is-valid-utc(p.ts) {
+      errors.push("probe-run '" + p.id + "': ts '" + str(p.ts) + "' is not a valid ISO 8601 basic UTC timestamp (YYYYMMDDTHHMMSSZ)")
+    }
+    if type(p.seq) != int or p.seq < 0 {
+      errors.push("probe-run '" + p.id + "': seq must be a non-negative integer (got " + str(p.seq) + ")")
+    }
+    if type(p.probe_rev) != int or p.probe_rev < 1 {
+      errors.push("probe-run '" + p.id + "': probe-rev must be an integer >= 1 (got " + str(p.probe_rev) + ")")
+    }
+    if p.status in ("pass", "fail") and p.cmd.trim() == "" {
+      errors.push("probe-run '" + p.id + "': status '" + p.status + "' requires non-empty cmd")
+    }
+    if p.status == "skip" and p.note.trim() == "" {
+      errors.push("probe-run '" + p.id + "': status 'skip' requires non-empty note explaining reason")
+    }
+    if is-valid-utc(p.ts) and type(p.seq) == int and p.seq >= 0 {
+      for tid in p.targets {
+        let slot = tid + "\u{0}" + p.ts + "\u{0}" + str(p.seq)
+        if slot in probe-slot-owner {
+          errors.push("ambiguous probe ordering: '" + probe-slot-owner.at(slot) + "' and '" + p.id + "' share target '" + tid + "', ts '" + p.ts + "', seq " + str(p.seq) + " — increment seq or use distinct UTC timestamps")
+        } else {
+          probe-slot-owner.insert(slot, p.id)
+        }
       }
     }
   }
 
-  // 5. Algorithm 4-prior completeness & deviation justification
+  for d in deltas {
+    if d.kind not in DELTA-KINDS {
+      errors.push("delta '" + d.id + "': invalid kind '" + str(d.kind) + "'")
+    }
+    if not is-valid-utc(d.ts) {
+      errors.push("delta '" + d.id + "': ts '" + str(d.ts) + "' is not a valid ISO 8601 basic UTC timestamp (YYYYMMDDTHHMMSSZ)")
+    }
+  }
+
+  // 5. Fixed 4-source evidence completeness per goal (cannot be bypassed by empty field)
+  for g in goals {
+    let goal-ev-kinds = (:)
+    for ev in evidences {
+      if g.id in ev.goals {
+        goal-ev-kinds.insert(ev.kind, true)
+      }
+    }
+    for k in EVIDENCE-KINDS {
+      if k not in goal-ev-kinds {
+        errors.push("goal '" + g.id + "': missing required evidence kind '" + k + "' linked via evidence.goals")
+      }
+    }
+  }
+
+  // 6. Algorithm 4-prior completeness & structured deviation justification
   for a in algos {
     if a.evidence.len() == 0 {
       errors.push("algo '" + a.id + "': must cite at least one evidence ID")
@@ -169,17 +277,32 @@
       } else {
         let pv = a.priors.at(pk)
         let mode = pv.at("mode", default: "")
+        let basis = pv.at("basis", default: "").trim()
+        let pevs = pv.at("evidence", default: ())
         let just = pv.at("justification", default: "").trim()
         if mode not in PRIOR-MODES {
           errors.push("algo '" + a.id + "' prior '" + pk + "': invalid mode '" + mode + "' (expected adopted|deviated)")
-        } else if mode == "deviated" and just == "" {
-          errors.push("algo '" + a.id + "' prior '" + pk + "': deviated mode requires non-empty justification")
+        } else if mode == "deviated" {
+          if basis not in DEVIATION-BASES {
+            errors.push("algo '" + a.id + "' prior '" + pk + "': deviated mode requires basis in (" + DEVIATION-BASES.join("|") + ")")
+          }
+          if just == "" or lower(just) in BANNED-JUSTIFICATIONS or just.len() < 12 {
+            errors.push("algo '" + a.id + "' prior '" + pk + "': deviated justification must be substantive (>= 12 chars, non-placeholder)")
+          }
+          for pe in pevs {
+            if pe not in ev-map and pe not in probe-map {
+              errors.push("algo '" + a.id + "' prior '" + pk + "': unknown deviation evidence '" + str(pe) + "'")
+            }
+          }
+          if basis in EVIDENCED-BASES and pevs.len() == 0 {
+            errors.push("algo '" + a.id + "' prior '" + pk + "': basis '" + basis + "' requires citing at least one evidence/probe ID")
+          }
         }
       }
     }
   }
 
-  // 6. Referential integrity across modules, functions, reqs, todos, probes, deltas
+  // 7. Referential integrity across modules, functions, reqs, todos, probes, deltas
   let mod-edges = ()
   let fn-nodes = ()
   let fn-edges = ()
@@ -200,30 +323,32 @@
 
     let local-fns = mod-fns-map.at(m.id)
     for f in m.fns {
-      let full-fn = m.id + "::" + f.name
-      fn-nodes.push(full-fn)
-      for fd in f.deps {
-        if fd.contains("::") {
-          let parts = fd.split("::")
-          let tmod = parts.at(0)
-          let tfn = parts.slice(1).join("::")
-          if tmod not in mod-by-id {
-            errors.push("fn '" + full-fn + "': unknown target module '" + tmod + "' in dep '" + fd + "'")
-          } else {
-            if tmod != m.id and tmod not in dep-set {
-              errors.push("fn '" + full-fn + "': cross-module dep '" + fd + "' missing from module.deps of '" + m.id + "'")
-            }
-            if tfn not in mod-fns-map.at(tmod) {
-              errors.push("fn '" + full-fn + "': unknown target function '" + fd + "'")
+      if type(f.name) == str and f.name.trim() != "" {
+        let full-fn = m.id + "::" + f.name
+        fn-nodes.push(full-fn)
+        for fd in f.deps {
+          if fd.contains("::") {
+            let parts = fd.split("::")
+            let tmod = parts.at(0)
+            let tfn = parts.slice(1).join("::")
+            if tmod not in mod-by-id {
+              errors.push("fn '" + full-fn + "': unknown target module '" + tmod + "' in dep '" + fd + "'")
             } else {
-              fn-edges.push((full-fn, fd))
+              if tmod != m.id and tmod not in dep-set {
+                errors.push("fn '" + full-fn + "': cross-module dep '" + fd + "' missing from module.deps of '" + m.id + "'")
+              }
+              if tfn not in mod-fns-map.at(tmod) {
+                errors.push("fn '" + full-fn + "': unknown target function '" + fd + "'")
+              } else {
+                fn-edges.push((full-fn, fd))
+              }
             }
-          }
-        } else {
-          if fd not in local-fns {
-            errors.push("fn '" + full-fn + "': unknown local function dep '" + fd + "'")
           } else {
-            fn-edges.push((full-fn, m.id + "::" + fd))
+            if fd not in local-fns {
+              errors.push("fn '" + full-fn + "': unknown local function dep '" + fd + "'")
+            } else {
+              fn-edges.push((full-fn, m.id + "::" + fd))
+            }
           }
         }
       }
@@ -297,13 +422,13 @@
       }
     }
     for tid in d.targets {
-      if tid not in all-known-ids {
+      if tid not in global-owner {
         errors.push("delta '" + d.id + "': unknown target '" + tid + "'")
       }
     }
   }
 
-  // 7. Dual DAG + Layer monotonicity + Anti-flat checks
+  // 8. Dual DAG (exact SCC members only) + Layer monotonicity + Anti-flat checks
   let mod-dag = kahn-check(modules.map(m => m.id), mod-edges)
   if not mod-dag.acyclic {
     errors.push("module DAG cycle detected involving: " + mod-dag.cycle_nodes.join(", "))
@@ -315,13 +440,13 @@
   }
 
   for m in modules {
-    if m.layer in layer-by-id {
+    if m.layer in layer-by-id and type(layer-by-id.at(m.layer).rank) == int and layer-by-id.at(m.layer).rank >= 0 {
       let src-rank = layer-by-id.at(m.layer).rank
       if src-rank == 0 and m.deps.len() > 0 {
         errors.push("layer violation: L0 module '" + m.id + "' must have zero efferent deps (has: " + m.deps.join(", ") + ")")
       }
       for d in m.deps {
-        if d in mod-by-id and mod-by-id.at(d).layer in layer-by-id {
+        if d in mod-by-id and mod-by-id.at(d).layer in layer-by-id and type(layer-by-id.at(mod-by-id.at(d).layer).rank) == int {
           let dst-rank = layer-by-id.at(mod-by-id.at(d).layer).rank
           if src-rank < dst-rank {
             errors.push("upward layer violation: '" + m.id + "' (L" + str(src-rank) + ") depends on '" + d + "' (L" + str(dst-rank) + ")")
@@ -353,15 +478,28 @@
     }
   }
 
-  // 8. TODO DAG & mandatory RFC 2119 coverage
+  // 9. TODO DAG & mandatory RFC 2119 coverage
   let todo-dag = kahn-check(todos.map(t => t.id), todo-edges)
   if not todo-dag.acyclic {
     errors.push("todo DAG cycle detected involving: " + todo-dag.cycle_nodes.join(", "))
   }
 
+  let mandatory-total = reqs.filter(r => r.rfc in MANDATORY-RFC).len()
+  if reqs.len() > 0 and mandatory-total == 0 {
+    let has-scope-waiver = deltas.any(d => d.kind == "scope" and d.targets.any(tid => tid in goal-map))
+    if not has-scope-waiver {
+      errors.push("zero mandatory (MUST/SHALL/REQUIRED) requirements declared; add at least one or justify with #delta(kind: \"scope\", targets: (\"<goal-id>\",))")
+    }
+  }
+
   let vcrm = derive-vcrm(reqs)
   let rvtm = derive-rvtm(reqs, todos, probes)
   let metrics = derive-coupling-metrics(modules, reqs)
+
+  let rvtm-by-id = (:)
+  for row in rvtm {
+    rvtm-by-id.insert(row.req_id, row)
+  }
 
   for row in rvtm {
     let r = req-by-id.at(row.req_id)
@@ -380,7 +518,7 @@
         errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): no non-dropped todo covers it")
       }
     }
-    // 9. RVTM / VCRM cohesion & scatter diagnostics
+    // RVTM / VCRM cohesion & scatter diagnostics
     if row.scatter > 2 {
       warnings.push("high requirement scatter: req '" + row.req_id + "' spans " + str(row.scatter) + " modules (" + row.owner_modules.join(", ") + ")")
     }
@@ -404,19 +542,20 @@
             errors.push("sync violation: verified todo '" + t.id + "' has unverified dep '" + dep + "' (" + todo-by-id.at(dep).status + ")")
           }
         }
-        let tp = latest-probe-for(t.id, probes)
-        let reqs-ok = t.reqs.len() > 0 and t.reqs.all(rid => {
-          let rp = latest-probe-for-any((t.id, rid), probes)
-          rp != none and rp.status == "pass"
-        })
-        let direct-ok = tp != none and tp.status == "pass"
-        if not (direct-ok and (t.reqs.len() == 0 or reqs-ok)) {
-          let detail = if tp != none and tp.status != "pass" {
-            "latest probe '" + tp.id + "' (" + tp.ts + ") status is '" + tp.status + "'"
-          } else {
-            "missing passing latest probe-run covering todo and its reqs"
+        if t.reqs.len() > 0 {
+          for rid in t.reqs {
+            if rid in rvtm-by-id {
+              let row = rvtm-by-id.at(rid)
+              if row.latest_status != "pass" or not row.cmd_matched {
+                errors.push("sync violation: verified todo '" + t.id + "' req '" + rid + "' lacks direct matching passing probe (status=" + row.latest_status + ", matched=" + (if row.cmd_matched { "true" } else { "false" }) + ")")
+              }
+            }
           }
-          errors.push("sync violation: verified todo '" + t.id + "' failed probe gate: " + detail)
+        } else {
+          let tp = latest-probe-for(t.id, probes)
+          if tp == none or tp.status != "pass" or tp.cmd.trim() == "" {
+            errors.push("sync violation: verified todo '" + t.id + "' has no direct passing probe-run with non-empty cmd")
+          }
         }
       }
     }
@@ -432,8 +571,8 @@
     for row in rvtm {
       let r = req-by-id.at(row.req_id)
       if r.rfc in MANDATORY-RFC {
-        if row.latest_status != "pass" {
-          errors.push("post violation: mandatory req '" + r.id + "' latest probe status is '" + row.latest_status + "'")
+        if row.latest_status != "pass" or not row.cmd_matched {
+          errors.push("post violation: mandatory req '" + r.id + "' direct probe status is '" + row.latest_status + "' (matched=" + (if row.cmd_matched { "true" } else { "false" }) + ")")
         }
         for tid in row.todo_ids {
           let ts = todo-by-id.at(tid).status
@@ -447,8 +586,7 @@
 
   let ok = errors.len() == 0 and (not strict or warnings.len() == 0)
   let verified-count = todos.filter(t => t.status == "verified").len()
-  let mandatory-pass = rvtm.filter(row => req-by-id.at(row.req_id).rfc in MANDATORY-RFC and row.latest_status == "pass").len()
-  let mandatory-total = reqs.filter(r => r.rfc in MANDATORY-RFC).len()
+  let mandatory-pass = rvtm.filter(row => req-by-id.at(row.req_id).rfc in MANDATORY-RFC and row.latest_status == "pass" and row.cmd_matched).len()
 
   (
     report: (
@@ -544,41 +682,49 @@
 }
 
 #let render-vcrm(vcrm) = {
-  set text(size: 7.8pt)
+  set text(size: 7.5pt)
   let mark(b) = if b { strong("X") } else { text(fill: luma(190), ".") }
   table(
-    columns: (auto, auto, 18pt, 18pt, 18pt, 18pt, auto, 1fr),
+    columns: (auto, auto, 16pt, 16pt, 16pt, 16pt, auto, 24pt, 1fr),
     stroke: 0.4pt + luma(205),
     inset: 4pt,
-    align: (left, left, center, center, center, center, left, left),
+    align: (left, left, center, center, center, center, left, center, left),
     fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
-    table.header([*Req*], [*RFC*], [*I*], [*A*], [*D*], [*T*], [*Level*], [*Probe*]),
+    table.header([*Req*], [*RFC*], [*I*], [*A*], [*D*], [*T*], [*Level*], [*Rev*], [*Declared Probe*]),
     ..vcrm.map(r => (
       raw(r.req_id),
       r.rfc,
       mark(r.I), mark(r.A), mark(r.D), mark(r.T),
       r.verify_level,
+      raw(str(r.probe_rev)),
       raw(r.probe),
     )).flatten(),
   )
 }
 
 #let render-rvtm(rvtm) = {
-  set text(size: 7.5pt)
+  set text(size: 6.8pt)
   table(
-    columns: (auto, auto, 1fr, auto, auto, auto),
+    columns: (auto, auto, 0.9fr, 28pt, 0.8fr, 1.1fr, 1.1fr, auto),
     stroke: 0.4pt + luma(205),
-    inset: 4pt,
+    inset: 3.5pt,
     fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
-    table.header([*Req*], [*RFC*], [*Owners*], [*Scatter*], [*TODOs*], [*Latest Probe*]),
+    table.header([*Req*], [*RFC*], [*Owners*], [*Scat*], [*TODOs*], [*Declared (rev)*], [*Executed (rev)*], [*Probe Status*]),
     ..rvtm.map(r => (
       raw(r.req_id),
       r.rfc,
       raw(r.owners.join(", ")),
       raw(str(r.scatter)),
       raw(if r.todo_ids.len() > 0 { r.todo_ids.zip(r.todo_statuses).map(((i, s)) => i + ":" + s).join(", ") } else { "—" }),
+      raw(r.declared_cmd + " [r" + str(r.declared_rev) + "]"),
+      if r.executed_cmd != none {
+        text(
+          fill: if r.cmd_matched { luma(30) } else { rgb("#9b2226") },
+          raw(r.executed_cmd + " [r" + str(r.executed_rev) + "]"),
+        )
+      } else { text(fill: luma(140), "—") },
       text(
-        fill: if r.latest_status == "pass" { rgb("#2d6a4f") } else if r.latest_status == "fail" { rgb("#9b2226") } else { luma(110) },
+        fill: if r.latest_status == "pass" { rgb("#2d6a4f") } else if r.latest_status in ("fail", "stale") { rgb("#9b2226") } else { luma(110) },
         raw(r.latest_status + if r.latest_probe_id != none { " (" + r.latest_probe_id + ")" } else { "" }),
       ),
     )).flatten(),

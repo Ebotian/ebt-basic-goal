@@ -2,12 +2,7 @@
 
 = Probe Execution Log
 
-#probe-run(
-  id: "PRB-001",
-  ts: "20261222T073000Z",
-  targets: ("TODO-001", "REQ-RNG-001"),
-  cmd: "cargo test -p core rng::seed_repro_and_zero_alloc",
-  status: "pass",
-  metrics: (heap_allocs: 0, elapsed_ms: 14),
-  note: "Baseline L0 kernel verified deterministic across 10k seeds.",
-)
+// Append #probe-run records after running real commands (never inherit example runs).
+// Required fields: id, ts (valid YYYYMMDDTHHMMSSZ), targets, status ("pass"|"fail"|"skip").
+// For pass|fail: cmd must be non-empty and match the target #req's probe & probe-rev.
+// For skip: note must explain why. Use seq (0, 1, 2...) to order probes in the same UTC second.
