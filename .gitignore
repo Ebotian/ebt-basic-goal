@@ -1,0 +1,9 @@
+*.pdf
+*.html
+*.png
+*.svg
+.DS_Store
+*-todo/
+*.swp
+*.swo
+*~
