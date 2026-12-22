@@ -7,9 +7,12 @@ It turns fuzzy engineering goals into a versioned, multi-module Typst project at
 ## Install
 
 ```bash
-npx skills add Ebotian/ebt-basic-goal
-# or with bun
+# Install
 bunx skills add Ebotian/ebt-basic-goal
+
+# Install globally & update later
+bunx skills add Ebotian/ebt-basic-goal -g
+bunx skills update -g
 ```
 
 ### Requirements
