@@ -9,6 +9,18 @@
   else { (v,) }
 }
 
+#let _to-str(v) = {
+  if type(v) == str { v }
+  else if type(v) == bool { if v { "true" } else { "false" } }
+  else if v == none { "none" }
+  else if type(v) in (int, float) { str(v) }
+  else { repr(v) }
+}
+
+#let _join-arr(arr, sep) = {
+  if arr.len() == 0 { "" } else { arr.map(x => _to-str(x)).join(sep) }
+}
+
 #let _kv-grid(pairs) = {
   set text(size: 8.5pt)
   grid(
@@ -107,7 +119,7 @@
       ))
       #if metrics.len() > 0 {
         v(2pt)
-        text(size: 7.8pt, fill: luma(70), raw(metrics.pairs().map(((k, v)) => k + "=" + str(v)).join("  ")))
+        text(size: 7.8pt, fill: luma(70), raw(metrics.pairs().map(((k, v)) => k + "=" + _to-str(v)).join("  ")))
       }
     ]
   ]
@@ -117,6 +129,7 @@
   id: "",
   name: "",
   domain: "",
+  formula: none,
   complexity: (:),
   error-bound: none,
   priors: (:),
@@ -139,6 +152,7 @@
     id: id,
     name: name,
     domain: domain,
+    formula: formula,
     complexity: complexity,
     error_bound: error-bound,
     priors: norm-priors,
@@ -148,7 +162,7 @@
     let just-cell = if v.mode == "deviated" {
       let prefix = (
         if v.basis != "" { "[" + v.basis + "]" } else { "" },
-        if v.evidence.len() > 0 { "(" + v.evidence.join(", ") + ")" } else { "" },
+        if v.evidence.len() > 0 { "(" + _join-arr(v.evidence, ", ") + ")" } else { "" },
       ).filter(x => x != "").join(" ")
       if prefix != "" { [#raw(prefix) — #v.justification] } else { v.justification }
     } else {
@@ -165,13 +179,21 @@
       just-cell,
     )
   })
+  let formula-txt = if formula == true {
+    text(fill: rgb("#3c096c"), weight: "bold", "true (requires FV on linked #req)")
+  } else if formula == false {
+    raw("false")
+  } else {
+    text(fill: rgb("#9b2226"), weight: "bold", "missing (set true|false)")
+  }
   [
     #metadata(rec) <algo>
     #_card("ALGO", id, name + " (" + domain + ")", accent: rgb("#3c096c"))[
       #_kv-grid((
-        ("Complexity", if complexity.len() > 0 { raw(complexity.pairs().map(((k, v)) => k + "=" + str(v)).join("  ")) } else { "—" }),
-        ("Error Bound", if error-bound != none { raw(str(error-bound)) } else { "exact / none" }),
-        ("Evidence", if ev.len() > 0 { raw(ev.join(", ")) } else { "—" }),
+        ("Formula", formula-txt),
+        ("Complexity", if complexity.len() > 0 { raw(complexity.pairs().map(((k, v)) => k + "=" + _to-str(v)).join("  ")) } else { "—" }),
+        ("Error Bound", if error-bound != none { raw(_to-str(error-bound)) } else { "exact / none" }),
+        ("Evidence", if ev.len() > 0 { raw(_join-arr(ev, ", ")) } else { "—" }),
       ))
       #if prior-rows.len() > 0 {
         v(3pt)
@@ -249,6 +271,10 @@
   ]
 }
 
+// Verification priority hierarchy: fv > live > regression > point.
+// Hard domain mandates (enforced by lib/checks.typ):
+//   binary: true  => verify-tier MUST include "live" (real-env real-tool execution)
+//   formula: true => verify-tier MUST include "fv"   (formal verification)
 #let req(
   id: "",
   goal: "",
@@ -258,14 +284,50 @@
   algo: none,
   evidence: (),
   verify-method: ("T",),
+  verify-tier: (),
+  binary: none,
+  formula: none,
+  tier-justification: "",
   verify-level: "unit",
   probe: "",
+  probes: (:),
   probe-rev: 1,
   metrics: (:),
 ) = {
   let vm = _norm-array(verify-method)
+  let vt = _norm-array(verify-tier)
   let own = _norm-array(owners)
   let ev = _norm-array(evidence)
+  let raw-probes = (:)
+  for (k, v) in probes.pairs() {
+    raw-probes.insert(_to-str(k), _to-str(v))
+  }
+  let tier-probes = if raw-probes.len() > 0 {
+    raw-probes
+  } else if probe != "" and vt.len() == 1 {
+    let d = (:)
+    d.insert(_to-str(vt.at(0)), probe)
+    d
+  } else {
+    (:)
+  }
+  let probe-display = if raw-probes.len() > 0 {
+    let parts = ()
+    for t in vt {
+      let tk = _to-str(t)
+      if tk in raw-probes {
+        parts.push(tk + ": " + raw-probes.at(tk))
+      }
+    }
+    for (k, v) in raw-probes.pairs() {
+      if k not in vt {
+        parts.push(k + ": " + v)
+      }
+    }
+    _join-arr(parts, " | ")
+  } else {
+    probe
+  }
   let rec = (
     id: id,
     goal: goal,
@@ -275,8 +337,15 @@
     algo: algo,
     evidence: ev,
     verify_method: vm,
+    verify_tier: vt,
+    binary: binary,
+    formula: formula,
+    tier_justification: tier-justification,
     verify_level: verify-level,
     probe: probe,
+    probes: raw-probes,
+    tier_probes: tier-probes,
+    probe_display: probe-display,
     probe_rev: probe-rev,
     metrics: metrics,
   )
@@ -287,17 +356,22 @@
   } else {
     rgb("#4a5568")
   }
+  let b-txt = if type(binary) == bool { _to-str(binary) } else { "missing" }
+  let f-txt = if type(formula) == bool { _to-str(formula) } else { "missing" }
+  let vt-txt = if vt.len() > 0 { _join-arr(vt, "+") } else { "missing" }
   [
     #metadata(rec) <req>
     #_card(rfc, id, "Goal: " + goal, accent: rfc-color)[
       #statement
       #v(2pt)
       #_kv-grid((
-        ("Owners", if own.len() > 0 { raw(own.join(", ")) } else { "—" }),
+        ("Owners", if own.len() > 0 { raw(_join-arr(own, ", ")) } else { "—" }),
         ("Algo", if algo != none { raw(algo) } else { "—" }),
-        ("Evidence", if ev.len() > 0 { raw(ev.join(", ")) } else { "—" }),
-        ("Verify", raw("IADT=" + vm.join(",") + "  level=" + verify-level + "  rev=" + str(probe-rev))),
-        ("Probe", if probe != "" { raw(probe) } else { "—" }),
+        ("Evidence", if ev.len() > 0 { raw(_join-arr(ev, ", ")) } else { "—" }),
+        ("Surfaces", raw("binary=" + b-txt + "  formula=" + f-txt)),
+        ("Verify", raw("tier=" + vt-txt + "  IADT=" + _join-arr(vm, ",") + "  level=" + verify-level + "  rev=" + str(probe-rev))),
+        ..if tier-justification != "" { (("Tier Justification", tier-justification),) } else { () },
+        ("Probe", if probe-display != "" { raw(probe-display) } else { "—" }),
       ))
     ]
   ]
@@ -339,12 +413,13 @@
   ]
 }
 
-// Safe-by-default: status defaults to "" (fails validation unless explicitly pass|fail|skip).
+// Safe-by-default: status and tier default to "" (fail validation unless explicitly set).
 #let probe-run(
   id: "",
   ts: "",
   seq: 0,
   targets: (),
+  tier: "",
   cmd: "",
   probe-rev: 1,
   status: "",
@@ -358,6 +433,7 @@
     ts: ts,
     seq: seq,
     targets: tg,
+    tier: tier,
     cmd: cmd,
     probe_rev: probe-rev,
     status: status,
@@ -368,14 +444,16 @@
   let pcol = if status == "pass" { rgb("#2d6a4f") }
     else if status == "fail" { rgb("#9b2226") }
     else { rgb("#718096") }
+  let tier-lbl = if tier != "" { tier } else { "tier:missing" }
   [
     #metadata(rec) <probe-run>
-    #_card("PROBE:" + upper(if status != "" { status } else { "missing" }), id, ts + "#" + str(seq) + " (rev " + str(probe-rev) + ")", accent: pcol)[
+    #_card("PROBE:" + upper(if status != "" { status } else { "missing" }), id, ts + "#" + str(seq) + " [" + tier-lbl + ", rev " + str(probe-rev) + "]", accent: pcol)[
       #_kv-grid((
-        ("Targets", if tg.len() > 0 { raw(tg.join(", ")) } else { "—" }),
+        ("Targets", if tg.len() > 0 { raw(_join-arr(tg, ", ")) } else { "—" }),
+        ("Tier", raw(tier-lbl)),
         ("Cmd", if cmd != "" { raw(cmd) } else { "—" }),
         ..if artifact != "" { (("Artifact", raw(artifact)),) } else { () },
-        ..if metrics.len() > 0 { (("Metrics", raw(metrics.pairs().map(((k, v)) => k + "=" + str(v)).join("  "))),) } else { () },
+        ..if metrics.len() > 0 { (("Metrics", raw(metrics.pairs().map(((k, v)) => k + "=" + _to-str(v)).join("  "))),) } else { () },
         ..if note != "" { (("Note", note),) } else { () },
       ))
     ]

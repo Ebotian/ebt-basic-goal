@@ -32,9 +32,11 @@ When setting `mode: "deviated"`, provide:
 
 **Boundary of machine checking**: Typst enforces structural completeness (valid `basis`, cited evidence IDs, non-placeholder text). **Semantic validity** of the argument is reviewed by human/peer reviewers.
 
-## 3. Anti-Pseudo-Formalism Rules
+## 3. Anti-Pseudo-Formalism Rules & Mandatory FV for Formulas
 
-- Every formula in `spec/20-algorithm.typ` MUST correspond to an actual state variable, transition, complexity bound, or error inequality implemented in code and tested by a probe.
+- Every `#algo` in `spec/20-algorithm.typ` MUST explicitly declare `formula: true | false`.
+- Whenever an operator involves an **explicit mathematical formula** (`formula: true` — state-transition equations, recurrence invariants, algebraic laws such as monoid associativity or encode/decode bijections, closed-form arithmetic/CRC/ULP identities, or $(\varepsilon, \delta)$ error inequalities), it MUST link to at least one non-dropped `#req(algo: "<algo-id>", formula: true, ...)` verified via **`"fv"` (Formal Verification)**. Finite constructed point tests (`"point"`), random fuzzing/property sampling, or prose LaTeX derivations NEVER satisfy `formula: true`.
+- Every formula in `spec/20-algorithm.typ` MUST correspond to an actual state variable, transition, complexity bound, or error inequality implemented in code and discharged by its `"fv"` proof/solver probe (plus `"live"` execution whenever binary files or physical hardware latency budgets are involved).
 - Specify **exact error semantics** (e.g., KLL bounds *additive rank error* $|\hat{r}(q) - r(q)| \le \varepsilon n$; DDSketch bounds *relative value error* — never conflate the two).
 - Cite theorem-exact space bounds (e.g., KLL FOCS 2016 Theorem 4 gives $O(\frac{1}{\varepsilon}\log\log(\frac{1}{\delta}))$ for single-quantile mergeable summaries, with all-quantiles union bound in Sec. 4.1).
 - Keep **static dependency DAGs** separate from **runtime feedback**: iterative/rolling updates ($s_{t+1} = F(s_t, x_t)$) live inside a single module/operator's explicit bounded loop or state transition — NEVER as cyclic cross-file imports or mutually recursive module calls.

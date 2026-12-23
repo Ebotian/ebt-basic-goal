@@ -11,6 +11,9 @@
 )
 #let MANDATORY-RFC = ("MUST", "MUST NOT", "SHALL", "SHALL NOT", "REQUIRED")
 #let IADT = ("I", "A", "D", "T")
+// Strict descending verification priority: FV > Live > Regression (pre-existing) > Point.
+#let VERIFY-TIERS = ("fv", "live", "regression", "point")
+#let TIER-RANK = (fv: 0, live: 1, regression: 2, point: 3)
 #let EVIDENCE-KINDS = ("code", "paper", "probe", "oss")
 #let PRIOR-KEYS = ("parallel", "probabilistic", "rolling", "continuous")
 #let PRIOR-MODES = ("adopted", "deviated")
@@ -21,6 +24,18 @@
 #let PROBE-STATUSES = ("pass", "fail", "skip")
 #let DELTA-KINDS = ("amend", "scope", "tradeoff", "prune")
 #let UTC-RE = regex("^[0-9]{8}T[0-9]{6}Z$")
+
+#let _to-s(v) = {
+  if type(v) == str { v }
+  else if type(v) == bool { if v { "true" } else { "false" } }
+  else if v == none { "none" }
+  else if type(v) in (int, float) { str(v) }
+  else { repr(v) }
+}
+
+#let _join-s(items, sep) = {
+  if items.len() == 0 { "" } else { items.map(x => _to-s(x)).join(sep) }
+}
 
 // Strict Gregorian calendar + clock check for ISO 8601 basic UTC (YYYYMMDDTHHMMSSZ).
 #let is-valid-utc(ts) = {
@@ -138,6 +153,14 @@
     mod-fns-map.insert(m.id, fset)
   }
 
+  let ev-by-id = (:)
+  for ev in evidences {
+    ev-by-id.insert(ev.id, ev)
+  }
+  let algo-by-id = (:)
+  for a in algos {
+    algo-by-id.insert(a.id, a)
+  }
   let req-by-id = (:)
   for r in reqs {
     req-by-id.insert(r.id, r)
@@ -194,6 +217,92 @@
         errors.push("req '" + r.id + "': invalid verify_method '" + str(vm) + "' (expected I|A|D|T)")
       }
     }
+    if type(r.binary) != bool {
+      errors.push("req '" + r.id + "': field 'binary' must be explicitly true or false (whether requirement involves binary files/formats/executables)")
+    }
+    if type(r.formula) != bool {
+      errors.push("req '" + r.id + "': field 'formula' must be explicitly true or false (whether requirement involves explicit mathematical formulas)")
+    }
+    if r.verify_tier.len() == 0 {
+      errors.push("req '" + r.id + "': empty verify-tier (expected priority order: fv > live > regression > point)")
+    }
+    let valid-tiers = ()
+    for vt in r.verify_tier {
+      if vt not in VERIFY-TIERS {
+        errors.push("req '" + r.id + "': invalid verify-tier '" + _to-s(vt) + "' (expected fv|live|regression|point)")
+      } else {
+        valid-tiers.push(vt)
+      }
+    }
+    if dedup-arr(r.verify_tier).len() != r.verify_tier.len() {
+      errors.push("req '" + r.id + "': duplicate entries in verify-tier (" + _join-s(r.verify_tier, ", ") + ")")
+    } else if valid-tiers.len() == r.verify_tier.len() and valid-tiers.len() > 1 {
+      for idx in range(valid-tiers.len() - 1) {
+        let a-t = valid-tiers.at(idx)
+        let b-t = valid-tiers.at(idx + 1)
+        if TIER-RANK.at(a-t) > TIER-RANK.at(b-t) {
+          errors.push("req '" + r.id + "': verify-tier must follow descending priority order fv > live > regression > point (got: " + _join-s(r.verify_tier, ", ") + ")")
+        }
+      }
+    }
+    // Hard domain verification mandates (cannot be waived or downgraded):
+    // 1. Involving binary files => MUST undergo live real-environment real-tool execution ('live').
+    // 2. Involving explicit mathematical formulas => MUST undergo formal verification ('fv').
+    if r.binary == true and "live" not in r.verify_tier {
+      errors.push("req '" + r.id + "': involves binary files (binary: true) -> verify-tier MUST include 'live' (real-environment real-tool execution)")
+    }
+    if r.formula == true and "fv" not in r.verify_tier {
+      errors.push("req '" + r.id + "': involves explicit mathematical formula (formula: true) -> verify-tier MUST include 'fv' (formal verification)")
+    }
+    // IADT <-> verify-tier coherence checks
+    if "fv" in valid-tiers and "A" not in r.verify_method {
+      errors.push("req '" + r.id + "': verify-tier 'fv' requires 'A' (formal analysis/proof) in verify-method")
+    }
+    if "live" in valid-tiers and "T" not in r.verify_method and "D" not in r.verify_method {
+      errors.push("req '" + r.id + "': verify-tier 'live' requires 'T' or 'D' in verify-method")
+    }
+    if ("regression" in valid-tiers or "point" in valid-tiers) and "T" not in r.verify_method {
+      errors.push("req '" + r.id + "': verify-tier regression/point requires 'T' in verify-method")
+    }
+    // Priority degradation check: dropping below 'live' (no 'fv' and no 'live') requires substantive justification.
+    if valid-tiers.len() > 0 and "fv" not in valid-tiers and "live" not in valid-tiers {
+      let tj = r.tier_justification.trim()
+      if tj == "" or lower(tj) in BANNED-JUSTIFICATIONS or tj.len() < 12 {
+        errors.push("req '" + r.id + "': degrading verify-tier below 'live' to (" + _join-s(valid-tiers, ", ") + ") requires substantive tier-justification (>= 12 chars, non-placeholder)")
+      }
+    }
+    // Anti-gaming check for 'regression': must cite pre-existing code/probe evidence (newly written unit tests are 'point', not 'regression').
+    if "regression" in valid-tiers {
+      let has-existing-ev = r.evidence.any(eid => eid in ev-by-id and ev-by-id.at(eid).kind in ("code", "probe"))
+      if not has-existing-ev {
+        errors.push("req '" + r.id + "': verify-tier 'regression' (pre-existing regression suite) must cite at least one 'code' or 'probe' evidence ID documenting the existing suite")
+      }
+    }
+    // Per-tier probe declaration checks
+    if r.probe.trim() != "" and r.probes.len() > 0 {
+      errors.push("req '" + r.id + "': set either 'probe' (single-tier shorthand) or 'probes' dictionary, not both")
+    }
+    if r.verify_tier.len() > 1 and r.probe.trim() != "" {
+      errors.push("req '" + r.id + "': multi-tier verify-tier (" + _join-s(r.verify_tier, ", ") + ") must declare distinct per-tier commands via probes: (tier: \"cmd\", ...)")
+    }
+    for (pk, pv) in r.probes.pairs() {
+      if pk not in r.verify_tier {
+        errors.push("req '" + r.id + "': probes key '" + pk + "' is not declared in verify-tier (" + _join-s(r.verify_tier, ", ") + ")")
+      }
+    }
+    let seen-tier-cmds = (:)
+    for vt in valid-tiers {
+      let c = r.tier_probes.at(vt, default: "").trim()
+      if c != "" {
+        if c in seen-tier-cmds {
+          errors.push("req '" + r.id + "': tier '" + vt + "' reuses identical probe command as tier '" + seen-tier-cmds.at(c) + "' (each tier must invoke its own distinct verification tool/command)")
+        } else {
+          seen-tier-cmds.insert(c, vt)
+        }
+      } else if r.probes.len() > 0 {
+        errors.push("req '" + r.id + "': probes dictionary missing non-empty command for declared tier '" + vt + "'")
+      }
+    }
     if type(r.probe_rev) != int or r.probe_rev < 1 {
       errors.push("req '" + r.id + "': probe-rev must be an integer >= 1 (got " + str(r.probe_rev) + ")")
     }
@@ -208,7 +317,10 @@
   let probe-slot-owner = (:)
   for p in probes {
     if p.status not in PROBE-STATUSES {
-      errors.push("probe-run '" + p.id + "': invalid status '" + str(p.status) + "' (must explicitly set pass|fail|skip)")
+      errors.push("probe-run '" + p.id + "': invalid status '" + _to-s(p.status) + "' (must explicitly set pass|fail|skip)")
+    }
+    if p.tier not in VERIFY-TIERS {
+      errors.push("probe-run '" + p.id + "': invalid tier '" + _to-s(p.tier) + "' (must explicitly set fv|live|regression|point)")
     }
     if not is-valid-utc(p.ts) {
       errors.push("probe-run '" + p.id + "': ts '" + str(p.ts) + "' is not a valid ISO 8601 basic UTC timestamp (YYYYMMDDTHHMMSSZ)")
@@ -261,8 +373,23 @@
     }
   }
 
-  // 6. Algorithm 4-prior completeness & structured deviation justification
+  // 6. Algorithm formula flag, 4-prior completeness & structured deviation justification
   for a in algos {
+    if type(a.formula) != bool {
+      errors.push("algo '" + a.id + "': field 'formula' must be explicitly true or false (whether operator involves explicit mathematical formulas)")
+    } else if a.formula == true {
+      let covering-fv-reqs = reqs.filter(r => {
+        if r.algo != a.id or r.formula != true {
+          false
+        } else {
+          let active-ts = todos.filter(t => r.id in t.reqs and t.status != "dropped")
+          active-ts.len() > 0
+        }
+      })
+      if covering-fv-reqs.len() == 0 {
+        errors.push("algo '" + a.id + "': formula: true requires at least one linked #req (algo: \"" + a.id + "\") with formula: true, 'fv' verification, and a non-dropped #todo")
+      }
+    }
     if a.evidence.len() == 0 {
       errors.push("algo '" + a.id + "': must cite at least one evidence ID")
     }
@@ -361,6 +488,11 @@
     }
     if r.algo != none and r.algo not in algo-map {
       errors.push("req '" + r.id + "': unknown algo '" + r.algo + "'")
+    } else if r.algo != none and r.algo in algo-by-id {
+      let la = algo-by-id.at(r.algo)
+      if r.formula == true and la.formula == false {
+        errors.push("req '" + r.id + "': sets formula: true, but linked algo '" + r.algo + "' sets formula: false")
+      }
     }
     for eid in r.evidence {
       if eid not in ev-map {
@@ -411,6 +543,11 @@
     for tid in p.targets {
       if tid not in req-map and tid not in todo-map {
         errors.push("probe-run '" + p.id + "': target '" + tid + "' is neither a req nor a todo")
+      } else if tid in req-by-id and p.tier in VERIFY-TIERS {
+        let tr = req-by-id.at(tid)
+        if p.tier not in tr.verify_tier {
+          errors.push("probe-run '" + p.id + "': tier '" + p.tier + "' is not declared in target req '" + tid + "' verify-tier (" + _join-s(tr.verify_tier, ", ") + ")")
+        }
       }
     }
   }
@@ -503,6 +640,13 @@
 
   for row in rvtm {
     let r = req-by-id.at(row.req_id)
+    let active-todos = row.todo_statuses.filter(s => s != "dropped")
+    if r.binary == true and "live" in r.verify_tier and r.tier_probes.at("live", default: "").trim() == "" {
+      errors.push("req '" + r.id + "': binary: true requires a non-empty 'live' probe command")
+    }
+    if r.formula == true and "fv" in r.verify_tier and r.tier_probes.at("fv", default: "").trim() == "" {
+      errors.push("req '" + r.id + "': formula: true requires a non-empty 'fv' probe command")
+    }
     if r.rfc in MANDATORY-RFC {
       if r.owners.len() == 0 {
         errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): missing owner module/fn")
@@ -510,10 +654,15 @@
       if r.evidence.len() == 0 {
         errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): missing evidence")
       }
-      if r.probe.trim() == "" {
+      if r.verify_tier.len() == 0 {
         errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): missing probe command")
+      } else {
+        for vt in r.verify_tier {
+          if vt in VERIFY-TIERS and r.tier_probes.at(vt, default: "").trim() == "" {
+            errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): missing probe command for verify-tier '" + vt + "'")
+          }
+        }
       }
-      let active-todos = row.todo_statuses.filter(s => s != "dropped")
       if active-todos.len() == 0 {
         errors.push("mandatory req '" + r.id + "' (" + r.rfc + "): no non-dropped todo covers it")
       }
@@ -570,6 +719,7 @@
     }
     for row in rvtm {
       let r = req-by-id.at(row.req_id)
+      let active-todos = row.todo_statuses.filter(s => s != "dropped")
       if r.rfc in MANDATORY-RFC {
         if row.latest_status != "pass" or not row.cmd_matched {
           errors.push("post violation: mandatory req '" + r.id + "' direct probe status is '" + row.latest_status + "' (matched=" + (if row.cmd_matched { "true" } else { "false" }) + ")")
@@ -580,6 +730,19 @@
             errors.push("post violation: mandatory req '" + r.id + "' has unverified todo '" + tid + "' (" + ts + ")")
           }
         }
+      } else if active-todos.len() > 0 {
+        if r.binary == true {
+          let live-res = row.tier_results.filter(tr => tr.tier == "live")
+          if live-res.len() == 0 or live-res.at(0).status != "pass" or not live-res.at(0).cmd_matched {
+            errors.push("post violation: active binary req '" + r.id + "' (binary: true) must pass 'live' verification before closure")
+          }
+        }
+        if r.formula == true {
+          let fv-res = row.tier_results.filter(tr => tr.tier == "fv")
+          if fv-res.len() == 0 or fv-res.at(0).status != "pass" or not fv-res.at(0).cmd_matched {
+            errors.push("post violation: active formula req '" + r.id + "' (formula: true) must pass 'fv' verification before closure")
+          }
+        }
       }
     }
   }
@@ -587,6 +750,10 @@
   let ok = errors.len() == 0 and (not strict or warnings.len() == 0)
   let verified-count = todos.filter(t => t.status == "verified").len()
   let mandatory-pass = rvtm.filter(row => req-by-id.at(row.req_id).rfc in MANDATORY-RFC and row.latest_status == "pass" and row.cmd_matched).len()
+  let fv-reqs = reqs.filter(r => "fv" in r.verify_tier).len()
+  let live-reqs = reqs.filter(r => "live" in r.verify_tier).len()
+  let binary-reqs = reqs.filter(r => r.binary == true).len()
+  let formula-reqs = reqs.filter(r => r.formula == true).len()
 
   (
     report: (
@@ -607,6 +774,10 @@
         reqs: reqs.len(),
         mandatory_reqs: mandatory-total,
         mandatory_pass: mandatory-pass,
+        binary_reqs: binary-reqs,
+        formula_reqs: formula-reqs,
+        fv_reqs: fv-reqs,
+        live_reqs: live-reqs,
         todos: todos.len(),
         todos_verified: verified-count,
         probes: probes.len(),
@@ -648,11 +819,11 @@
     )
     #v(4pt)
     #table(
-      columns: (1fr, 1fr, 1fr, 1fr),
+      columns: (0.9fr, 1fr, 1.1fr, 1.1fr, 0.9fr),
       stroke: 0.4pt + luma(200),
       inset: 4pt,
       fill: white,
-      [*Modules / Fns*], [*DAGs (Mod/Fn/Todo)*], [*Mandatory Pass*], [*Cohesion / Scatter*],
+      [*Modules / Fns*], [*DAGs (Mod/Fn/Todo)*], [*Mandatory Pass*], [*Verify (FV / Live)*], [*Cohesion / Scatter*],
       raw(str(s.modules) + " / " + str(s.fns)),
       raw(
         (if s.module_dag_acyclic { "OK" } else { "CYCLE" }) + " / "
@@ -660,6 +831,7 @@
         + (if s.todo_dag_acyclic { "OK" } else { "CYCLE" })
       ),
       raw(str(s.mandatory_pass) + " / " + str(s.mandatory_reqs) + "  (TODOs " + str(s.todos_verified) + "/" + str(s.todos) + ")"),
+      raw("fv=" + str(s.fv_reqs) + " (F=" + str(s.formula_reqs) + ")  live=" + str(s.live_reqs) + " (B=" + str(s.binary_reqs) + ")"),
       raw("coh=" + str(s.avg_cohesion) + "  scat=" + str(s.avg_scatter)),
     )
     #if report.errors.len() > 0 {
@@ -681,19 +853,28 @@
   ]
 }
 
+#let _surf-tag(b, f) = {
+  let parts = ()
+  if b == true { parts.push("B") }
+  if f == true { parts.push("F") }
+  if parts.len() == 0 { "—" } else { _join-s(parts, "+") }
+}
+
 #let render-vcrm(vcrm) = {
-  set text(size: 7.5pt)
+  set text(size: 7.2pt)
   let mark(b) = if b { strong("X") } else { text(fill: luma(190), ".") }
   table(
-    columns: (auto, auto, 16pt, 16pt, 16pt, 16pt, auto, 24pt, 1fr),
+    columns: (auto, auto, auto, auto, 14pt, 14pt, 14pt, 14pt, auto, 22pt, 1fr),
     stroke: 0.4pt + luma(205),
-    inset: 4pt,
-    align: (left, left, center, center, center, center, left, center, left),
+    inset: 3.5pt,
+    align: (left, left, center, left, center, center, center, center, left, center, left),
     fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
-    table.header([*Req*], [*RFC*], [*I*], [*A*], [*D*], [*T*], [*Level*], [*Rev*], [*Declared Probe*]),
+    table.header([*Req*], [*RFC*], [*Surf*], [*Tier*], [*I*], [*A*], [*D*], [*T*], [*Level*], [*Rev*], [*Declared Probe(s)*]),
     ..vcrm.map(r => (
       raw(r.req_id),
       r.rfc,
+      raw(_surf-tag(r.binary, r.formula)),
+      raw(_join-s(r.verify_tiers, "+")),
       mark(r.I), mark(r.A), mark(r.D), mark(r.T),
       r.verify_level,
       raw(str(r.probe_rev)),
@@ -703,31 +884,47 @@
 }
 
 #let render-rvtm(rvtm) = {
-  set text(size: 6.8pt)
+  set text(size: 6.6pt)
   table(
-    columns: (auto, auto, 0.9fr, 28pt, 0.8fr, 1.1fr, 1.1fr, auto),
+    columns: (auto, auto, auto, 0.85fr, 24pt, 0.75fr, 1.1fr, 1.1fr, auto),
     stroke: 0.4pt + luma(205),
-    inset: 3.5pt,
+    inset: 3.2pt,
     fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
-    table.header([*Req*], [*RFC*], [*Owners*], [*Scat*], [*TODOs*], [*Declared (rev)*], [*Executed (rev)*], [*Probe Status*]),
-    ..rvtm.map(r => (
-      raw(r.req_id),
-      r.rfc,
-      raw(r.owners.join(", ")),
-      raw(str(r.scatter)),
-      raw(if r.todo_ids.len() > 0 { r.todo_ids.zip(r.todo_statuses).map(((i, s)) => i + ":" + s).join(", ") } else { "—" }),
-      raw(r.declared_cmd + " [r" + str(r.declared_rev) + "]"),
-      if r.executed_cmd != none {
-        text(
-          fill: if r.cmd_matched { luma(30) } else { rgb("#9b2226") },
-          raw(r.executed_cmd + " [r" + str(r.executed_rev) + "]"),
+    table.header([*Req*], [*RFC*], [*Tier*], [*Owners*], [*Scat*], [*TODOs*], [*Declared (rev)*], [*Executed (rev)*], [*Probe Status*]),
+    ..rvtm.map(r => {
+      let tier-status-detail = if r.tier_results.len() > 1 {
+        _join-s(
+          r.tier_results.map(tr => tr.tier + ":" + tr.status + (if tr.probe_id != none { "(" + tr.probe_id + ")" } else { "" })),
+          " ",
         )
-      } else { text(fill: luma(140), "—") },
-      text(
-        fill: if r.latest_status == "pass" { rgb("#2d6a4f") } else if r.latest_status in ("fail", "stale") { rgb("#9b2226") } else { luma(110) },
-        raw(r.latest_status + if r.latest_probe_id != none { " (" + r.latest_probe_id + ")" } else { "" }),
-      ),
-    )).flatten(),
+      } else {
+        r.latest_status + (if r.latest_probe_id != none { " (" + r.latest_probe_id + ")" } else { "" })
+      }
+      (
+        raw(r.req_id),
+        r.rfc,
+        raw(_join-s(r.verify_tiers, "+")),
+        raw(_join-s(r.owners, ", ")),
+        raw(str(r.scatter)),
+        raw(if r.todo_ids.len() > 0 { _join-s(r.todo_ids.zip(r.todo_statuses).map(((i, s)) => i + ":" + s), ", ") } else { "—" }),
+        raw(r.declared_cmd + " [r" + str(r.declared_rev) + "]"),
+        if r.executed_cmd != none {
+          let exec-lbl = if r.tier_results.len() > 1 {
+            r.executed_cmd
+          } else {
+            r.executed_cmd + " [r" + str(r.executed_rev) + "]"
+          }
+          text(
+            fill: if r.cmd_matched { luma(30) } else { rgb("#9b2226") },
+            raw(exec-lbl),
+          )
+        } else { text(fill: luma(140), "—") },
+        text(
+          fill: if r.latest_status == "pass" { rgb("#2d6a4f") } else if r.latest_status in ("fail", "stale") { rgb("#9b2226") } else { luma(110) },
+          raw(tier-status-detail),
+        ),
+      )
+    }).flatten(),
   )
 }
 

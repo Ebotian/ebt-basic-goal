@@ -8,7 +8,7 @@
   let seen = (:)
   let out = ()
   for item in items {
-    let k = str(item)
+    let k = if type(item) == str { item } else { repr(item) }
     if k not in seen {
       seen.insert(k, true)
       out.push(item)

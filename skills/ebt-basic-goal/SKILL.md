@@ -5,11 +5,13 @@ description: >-
   Typst (>= 0.15) workspaces in strict ISO 8601 basic UTC directories (<YYYYMMDDTHHMMSSZ>-todo/).
   Enforces target-program objectives min(T_exec, S_space, -SNR), algorithmic priors
   (Parallel > Serial, Probabilistic > Deterministic, Rolling > Static, Continuous > Discrete)
-  with structured deviation proofs, dual strict DAGs (file imports + function calls, exact SCC),
-  anti-flat layering, RFC 2119 + globally unique req-code traceability, fixed 4-source evidence
-  per goal, and auto-derived RVTM/VCRM (IADT) with pre/sync/post gates via `typst eval --in`.
-  Use when planning non-trivial programs or refactors requiring rigorous specs and live
-  verification; skip trivial edits or quick Q&A.
+  with structured deviation proofs, verification priority (FV > Live > Regression > Point with
+  mandatory Live for binary files and mandatory FV for explicit mathematical formulas), dual
+  strict DAGs (file imports + function calls, exact SCC), anti-flat layering, RFC 2119 +
+  globally unique req-code traceability, fixed 4-source evidence per goal, and auto-derived
+  RVTM/VCRM (IADT) with pre/sync/post gates via `typst eval --in`. Use when planning
+  non-trivial programs or refactors requiring rigorous specs and live verification; skip
+  trivial edits or quick Q&A.
 license: Apache-2.0
 compatibility: Requires typst >= 0.15 (uses `typst eval --in`; the deprecated `typst query` CLI is forbidden).
 ---
@@ -32,6 +34,12 @@ Pure, language-agnostic, spec-driven `goal-todo` workflow. **No MCP server, no N
   3. `Rolling > Static`
   4. `Continuous > Discrete`
   - Every `#algo` MUST record all four priors. Any `mode: "deviated"` MUST include `basis` (`complexity | probe | invariant | budget`), substantive `justification` (non-placeholder, `>= 12` chars), and cited `evidence` IDs (mandatory for `complexity`, `probe`, `budget`). Typst checks structure; human/peer review validates semantic soundness.
+- **Verification priority & hard domain mandates** (see [rvtm-vcrm.md](./references/rvtm-vcrm.md)):
+  - **Strict priority hierarchy**: `fv` (Formal Verification / 形式化验证) > `live` (Real-Environment Real-Tool Execution / 实测：实际环境实际工具真实运行) > `regression` (Pre-existing Regression Suite / 回归测试：已有) > `point` (Constructed Point Test / 构造点测).
+  - **Hard Mandate 1 — Binary files MUST run `live` (`涉及二进制文件的必须实测`)**: every `#req` explicitly sets `binary: true | false`. Any requirement involving binary files, binary wire/storage formats, bytecode/firmware, or compiled executables (`binary: true`) **MUST** include `"live"` in `verify-tier` (real execution with real tools on real binary artifacts in the target environment; never satisfied by mocks, synthetic byte stubs, or `fv` alone).
+  - **Hard Mandate 2 — Explicit mathematical formulas MUST run `fv` (`涉及明确数学公式的必须FV`)**: every `#algo` and `#req` explicitly sets `formula: true | false`. Any operator or requirement involving explicit mathematical equations, state-transition recurrences, algebraic laws, or error/probability bounds (`formula: true`) **MUST** include `"fv"` in `verify-tier` (machine-checked proof/solver/model-check via Lean/Coq/Rocq/Isabelle/Kani/CBMC/Z3/CVC5/TLA+/Alive2 or exhaustive finite-domain proof; finite random fuzzing/proptest or prose is NOT `fv`).
+  - **Intersection (`binary: true` AND `formula: true`)**: MUST declare `verify-tier: ("fv", "live")` with distinct per-tier commands in `probes: (fv: "...", live: "...")` and pass separate `#probe-run` records for both tiers.
+  - **Degradation proof & anti-gaming**: dropping below `"live"` (using only `"regression"` or `"point"`, valid only when `binary: false` and `formula: false`) requires a substantive `tier-justification` (`>= 12` chars, non-placeholder). `"regression"` is restricted strictly to **pre-existing (`已有`)** repository suites citing `code`/`probe` `#evidence`; newly written unit assertions are `"point"`, never `"regression"`.
 - **Target program structural invariants** (see [rvtm-vcrm.md](./references/rvtm-vcrm.md)):
   - **Dual strict DAG**: file/module import graph AND function call graph MUST be acyclic (Kosaraju SCC isolates exact cycle members; duplicate function names per module are hard errors).
   - **Anti-flat layered abstraction**: unique non-negative integer layer ranks (`L0 < L1 < ... < Lk`), `L0` has zero efferent deps, zero upward deps, no root-level flat dumps.
@@ -64,9 +72,9 @@ Link each `#evidence` record to its goal(s) via `goals: ("GOAL-001",)`. Record o
 
 ### 3. Author Target Spec (`spec/*.typ` + initial `state/todo.typ`)
 1. `spec/00-goal.typ`: define non-empty numeric budgets for `time-budget`, `space-budget`, `snr-runtime`, `snr-static`, and explicit `tradeoffs`.
-2. `spec/20-algorithm.typ`: formalize each core operator with complexity bounds, exact error bound (state whether error acts on *rank* or *value*), all 4 priors (`adopted` or `deviated` with `basis`, `evidence`, `justification`), and cited `evidence` IDs.
+2. `spec/20-algorithm.typ`: formalize each core operator with explicit `formula: true | false`, complexity bounds, exact error bound (state whether error acts on *rank* or *value*), all 4 priors (`adopted` or `deviated` with `basis`, `evidence`, `justification`), and cited `evidence` IDs. Every `formula: true` operator MUST be covered by at least one non-dropped `#req` with `formula: true` and `"fv"` verification.
 3. `spec/30-topology.typ`: define layers with unique non-negative integer `rank` (`L0` = foundation, zero deps), modules with POSIX paths and `deps`, and unique functions with `deps` (`"local_fn"` or `"mod.id::fn"`). Ensure cross-module function deps also appear in `module.deps`.
-4. `spec/40-requirements.typ`: write RFC 2119 requirements with globally unique `req-code`, `owners`, `algo`, `evidence`, `verify-method` (`I`/`A`/`D`/`T`), `verify-level`, deterministic `probe` command, and `probe-rev` (integer `>= 1`; bump whenever command or acceptance thresholds change).
+4. `spec/40-requirements.typ`: write RFC 2119 requirements with globally unique `req-code`, `owners`, `algo`, `evidence`, explicit `binary: true | false`, explicit `formula: true | false`, `verify-tier` (`"fv" > "live" > "regression" > "point"`, or multi-tier tuple such as `("fv", "live")` when both binary and formula apply), `verify-method` (`I`/`A`/`D`/`T` coherent with `verify-tier`), `verify-level`, deterministic `probe` (single-tier) or `probes: (fv: "...", live: "...")` (multi-tier), `tier-justification` (required when degrading below `"live"`), and `probe-rev` (integer `>= 1`; bump whenever command or acceptance thresholds change).
 5. `state/todo.typ`: decompose execution into an acyclic DAG of `#todo` items covering every mandatory `req-code` (or add a `#delta(kind: "scope", targets: ("GOAL-001",))` waiver if zero mandatory reqs are intentional).
 
 ### 4. Pre-Execution Static Gate (`phase=pre`)
@@ -90,8 +98,9 @@ While implementing the target program:
    - valid Gregorian UTC `ts` (`$(date -u +%Y%m%dT%H%M%SZ)`),
    - `seq` (`0, 1, 2, ...` to disambiguate multiple probes sharing the same target and second),
    - explicit `targets` (include each verified `req-code` directly; TODO-only probes never satisfy a requirement!),
+   - explicit `tier` (`"fv"` | `"live"` | `"regression"` | `"point"`, matching a declared tier in each targeted requirement's `verify-tier`),
    - explicit `status` (`"pass"` | `"fail"` | `"skip"`; default is `""` and fails),
-   - non-empty `cmd` matching the requirement's declared `probe` and `probe-rev` (for `pass`/`fail`), or non-empty `note` (for `skip`).
+   - non-empty `cmd` matching the requirement's declared command for that `tier` and `probe-rev` (for `pass`/`fail`), or non-empty `note` (for `skip`). Multi-tier requirements (e.g., `("fv", "live")`) reach `pass` ONLY when every declared tier has a passing, command-matched `#probe-run`.
 4. Update `#todo` status in `state/todo.typ` (`pending` → `active` → `verified` or `blocked`/`dropped`). Never mark a TODO `verified` without direct matching `pass` probes on its requirements and verified upstream deps.
 5. If empirical probes invalidate a spec assumption or threshold, update `spec/*.typ` in place (bump `probe-rev` when acceptance criteria change) and append a `#delta` entry in `state/changelog.typ`.
 6. Re-run the `sync` gate:
@@ -121,7 +130,8 @@ typst eval --in main.typ --input phase=post '{
 - [ ] `typst query` CLI is never used; all gates use the unified `panic(...)` expression via `typst eval --in`.
 - [ ] `phase=pre` passes before editing target production code.
 - [ ] Real codebase import/call structure matches `spec/30-topology.typ` (drift checked via target-language tools).
-- [ ] External probe commands enforce thresholds; raw output pointers live in `artifact`; `probe-rev` matches.
+- [ ] Every `#req` declares `binary` and `formula` booleans honestly: all binary-file requirements (`binary: true`) run real-env real-tool `"live"` probes, all explicit-formula requirements (`formula: true`) run machine-checked `"fv"` proofs, and `"regression"` never wraps newly written point tests.
+- [ ] External probe commands enforce thresholds; raw output pointers live in `artifact`; `tier` and `probe-rev` match across every declared tier.
 - [ ] `phase=post` gate AND phase-matched `typst compile main.typ --input phase=post report.pdf` both exit `0`.
 
 ## References

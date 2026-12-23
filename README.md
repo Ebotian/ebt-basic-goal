@@ -41,20 +41,31 @@ Apply four default search priors to core target-program operators:
 
 Any deviation from a prior (`mode: "deviated"`) **MUST** include a structured `basis` (`complexity | probe | invariant | budget`), substantive `justification` (non-placeholder, `>= 12` chars), and cited `evidence` IDs (required for `complexity`, `probe`, `budget`). Typst checks structure; human/peer review checks semantic soundness.
 
-### 3. Structural Invariants & Auto-Derived RVTM / VCRM
+### 3. Verification Priority & Hard Domain Mandates
+Every `#req` and `#probe-run` enforces a strict 4-tier verification priority hierarchy:
+
+$$\text{FV (形式化验证, \texttt{fv})} \;>\; \text{实测 (实际环境实际工具真实运行, \texttt{live})} \;>\; \text{回归测试 (已有, \texttt{regression})} \;>\; \text{构造点测 (\texttt{point})}$$
+
+- **Fail-closed surface declarations**: every `#algo` declares `formula: true | false`, and every `#req` declares `binary: true | false`, `formula: true | false`, and `verify-tier` (defaulting to `none`/`()` and failing closed if omitted).
+- **Involving binary files $\implies$ MUST run `live` (`涉及二进制文件的必须实测`)**: requirements touching binary files, binary wire/storage formats, bytecode/firmware, or compiled executables (`binary: true`) **MUST** include `"live"` in `verify-tier` (real execution with real tools on real binary artifacts in the target environment; never mocked or waived by `fv` alone).
+- **Involving explicit mathematical formulas $\implies$ MUST run `fv` (`涉及明确数学公式的必须FV`)**: operators and requirements involving explicit mathematical formulas, state recurrences, algebraic laws, or error inequalities (`formula: true`) **MUST** include `"fv"` in `verify-tier` (machine-checked proof/solver/model-check such as Lean 4, Coq/Rocq, Isabelle, Kani, CBMC, Z3/CVC5, TLA+, or Alive2; finite point tests or random sampling do not count as `fv`).
+- **Dual mandate intersection**: when both `binary: true` and `formula: true` hold, `verify-tier` **MUST** be `("fv", "live")` with distinct per-tier commands in `probes: (fv: "...", live: "...")` and separate passing `#probe-run` records per tier.
+- **Degradation proof & anti-gaming**: dropping below `"live"` to `"regression"` or `"point"` (allowed only when `binary: false` and `formula: false`) requires a substantive `tier-justification` (`>= 12` chars). `"regression"` requires citing pre-existing `code`/`probe` `#evidence` so newly written point tests cannot masquerade as existing regression suites.
+
+### 4. Structural Invariants & Auto-Derived RVTM / VCRM
 - **Dual Strict DAG (exact SCC cycle diagnostics)**: file/module dependency graph AND function call graph MUST be acyclic; iterative Kosaraju SCC isolates exact cycle members without blaming downstream acyclic tail nodes.
 - **Monotonic Layered Abstraction (Anti-Flat)**: every layer has a unique non-negative integer rank (`L0 < L1 < ... < Lk`); `L0` has zero efferent dependencies; upward dependencies are hard errors; flat layouts trigger errors/warnings; duplicate function names within a module are hard errors.
 - **Global ID Uniqueness & Non-Empty Plan**: IDs are unique across all 9 entity tables; empty projects fail closed unless populated (zero mandatory requirements require an explicit `#delta(kind: "scope", ...)` targeting a goal).
 - **High Cohesion / Low Coupling**: single-source specs auto-derive:
-  - **VCRM** (`req-code` × RFC 2119 × `I/A/D/T` × verify level × `probe-rev` × declared probe)
-  - **RVTM** (`Goal` → `req-code` → `Module/Fn` → `TODO` → direct latest `probe-run`, displaying both **declared** and **executed** command/`rev`)
+  - **VCRM** (`req-code` × RFC 2119 × `binary`/`formula` surfaces × `verify-tier` × `I/A/D/T` × verify level × `probe-rev` × declared probes)
+  - **RVTM** (`Goal` → `req-code` → `verify-tier` → `Module/Fn` → `TODO` → direct per-tier `probe-run`s, displaying both **declared** and **executed** commands/`rev`)
   - Diagnostics: **Requirement Scatter**, **Afferent/Efferent Coupling** ($C_a, C_e$), **Instability** ($I = C_e / (C_a + C_e)$), and **Intra-module Cohesion**.
 
-### 4. Document Contract & Traceable Probes
+### 5. Document Contract & Traceable Probes
 - **Content priority**: Mathematical / Formal > Code-as-IaC > Structured KV-pair > minimal prose.
 - **Normative form**: RFC 2119 keywords + globally unique `req-code`, machine-introspectable via Typst compiler AST (`typst eval --in`).
 - **Fixed 4-Source evidence per goal**: every `#goal` MUST link all four kinds (`code`, `paper`, `probe`, `oss`) via `evidence.goals`.
-- **Safe-by-default probe records**: `#probe-run` defaults `status: ""` (fails unless explicitly `pass | fail | skip`), requires non-empty `cmd` for `pass`/`fail` (and `note` for `skip`), validates real Gregorian UTC timestamps (`YYYYMMDDTHHMMSSZ`), enforces unique `(target, ts, seq)` ordering, and requires direct command-matching & `probe-rev`-matching probes for requirements. External test/benchmark commands enforce numeric pass/fail thresholds; `#probe-run.artifact` points to raw logs; `metrics` KV fields are structured reporting metadata.
+- **Safe-by-default probe records**: `#probe-run` defaults `status: ""` and `tier: ""` (fails unless explicitly `pass | fail | skip` and `fv | live | regression | point` matching the target `#req.verify-tier`), requires non-empty `cmd` for `pass`/`fail` (and `note` for `skip`), validates real Gregorian UTC timestamps (`YYYYMMDDTHHMMSSZ`), enforces unique `(target, ts, seq)` ordering, and requires direct per-tier command-matching & `probe-rev`-matching probes across every declared tier on a requirement. External prover/live/test commands enforce pass/fail thresholds; `#probe-run.artifact` points to raw logs; `metrics` KV fields are structured reporting metadata.
 - **Separated static spec vs. dynamic state**: `assets/template/` is a clean fail-closed starter; `assets/example/` holds a worked reference example (`spec/` + `state/`).
 
 ## Quick Verification Commands

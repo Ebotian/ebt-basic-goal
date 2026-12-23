@@ -6,6 +6,7 @@
   id: "ALGO-KLL-01",
   name: "Windowed Mergeable Quantile Sketch (KLL)",
   domain: "streaming-telemetry",
+  formula: true,
   complexity: (
     update: "O(1) amortized",
     merge: "O(k)",
@@ -46,6 +47,7 @@
   id: "ALGO-CODEC-01",
   name: "Canonical Binary Wire Framing",
   domain: "serialization-boundary",
+  formula: true,
   complexity: (
     encode: "O(k)",
     decode: "O(k)",
@@ -81,4 +83,7 @@
     ),
   ),
   evidence: ("EV-CODE-01", "EV-OSS-01"),
+  body: [
+    Framing bijection: $"decode"("encode"(s)) = s$ over bounded shard frames with Castagnoli polynomial $"CRC32C"(p) = p(x) mod g_"32c"(x)$.
+  ],
 )
