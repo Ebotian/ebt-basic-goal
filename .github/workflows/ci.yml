@@ -1,0 +1,132 @@
+name: CI/CD Verification & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TYPST_VERSION: "0.15.1"
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+
+jobs:
+  lint:
+    name: Static Lint & Commit Chain Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install and verify pinned actionlint
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            -o "${RUNNER_TEMP}/actionlint.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint"
+
+      - name: Run shellcheck on verification harness
+        run: shellcheck tests/verify-skill.sh
+
+      - name: Check linear Conventional Commit chain
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            bash tests/verify-skill.sh --check-git "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            bash tests/verify-skill.sh --check-git HEAD
+          fi
+
+  verify-typst:
+    name: Typst >= 0.15 Skill Gates & PDF Render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Typst ${{ env.TYPST_VERSION }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" \
+            -o "${RUNNER_TEMP}/typst.tar.xz"
+          tar -xJf "${RUNNER_TEMP}/typst.tar.xz" -C "${RUNNER_TEMP}"
+          install -m 0755 "${RUNNER_TEMP}/typst-x86_64-unknown-linux-musl/typst" /usr/local/bin/typst
+          typst --version
+
+      - name: Run Typst positive/negative gate & matrix suite
+        env:
+          TMPDIR: ${{ runner.temp }}
+          OUT_DIR: ${{ runner.temp }}/ebt-artifacts
+        run: bash tests/verify-skill.sh
+
+      - name: Upload verification artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: typst-verification-artifacts
+          path: ${{ runner.temp }}/ebt-artifacts
+
+  deliver:
+    name: Package & Deliver Release Bundle
+    needs: [lint, verify-typst]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download verified Typst artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: typst-verification-artifacts
+          path: dist
+
+      - name: Build deterministic skill tarball & SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${GITHUB_SHA::7}"
+          fi
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
+            -czf "dist/ebt-basic-goal-${VERSION}.tar.gz" \
+            skills/ebt-basic-goal README.md LICENSE
+          (
+            cd dist
+            sha256sum "ebt-basic-goal-${VERSION}.tar.gz" report.pdf check-report.json delivery.json > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
