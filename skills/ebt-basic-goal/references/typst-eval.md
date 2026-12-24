@@ -47,10 +47,11 @@ Use `--format yaml` instead of `--pretty` if YAML output is preferred.
 ## 2. Introspecting Derived & Raw Metadata
 
 ```bash
-# Derived matrices & coupling diagnostics
+# Derived matrices, coupling diagnostics & delivery chain
 typst eval --in main.typ 'query(<rvtm>).first().value' --pretty
 typst eval --in main.typ 'query(<vcrm>).first().value' --pretty
 typst eval --in main.typ 'query(<metrics>).first().value' --pretty
+typst eval --in main.typ 'query(<delivery>).first().value' --pretty
 
 # Raw spec/state entities
 typst eval --in main.typ 'query(<req>).map(m => m.value)' --pretty
@@ -58,6 +59,8 @@ typst eval --in main.typ 'query(<todo>).map(m => m.value)' --pretty
 typst eval --in main.typ 'query(<probe-run>).map(m => m.value)' --pretty
 typst eval --in main.typ 'query(<algo>).map(m => m.value)' --pretty
 typst eval --in main.typ 'query(<module>).map(m => m.value)' --pretty
+typst eval --in main.typ 'query(<cicd>).map(m => m.value)' --pretty
+typst eval --in main.typ 'query(<commit>).map(m => m.value)' --pretty
 typst eval --in main.typ 'query(<delta>).map(m => m.value)' --pretty
 ```
 
@@ -87,7 +90,7 @@ typst eval --in main.typ --input phase=post --input strict=true '{
 2. **Label inside `#context`, never outside**:
    - RIGHT: `#context { [#metadata(rep) <check-report>] }`
    - WRONG: `#context { metadata(rep) } <check-report>` (raises `context does not have field "value"`).
-3. **Single `#context` pass for convergence**: emit all raw spec/state labels statically, then run ONE `#context` block in `main.typ` to compute and emit derived labels (`<check-report>`, `<vcrm>`, `<rvtm>`, `<metrics>`). Never query a context-generated label from another `#context` block.
+3. **Single `#context` pass for convergence**: emit all raw spec/state labels statically, then run ONE `#context` block in `main.typ` to compute and emit derived labels (`<check-report>`, `<vcrm>`, `<rvtm>`, `<metrics>`, `<delivery>`). Never query a context-generated label from another `#context` block.
 4. **JSON-serializable values only**: never put Typst `content` (e.g., `body`) inside `#metadata(...)`. Stick to `str`, `int`, `float`, `bool`, `none`, `array`, and `dictionary`.
 5. **`str(...)` rejects `bool` and `none` in Typst 0.15**: calling `str(true)` raises `expected integer, float, decimal, version, bytes, label, type, or string, found boolean`. Guard with `if type(v) == bool { if v { "true" } else { "false" } }` (or `repr(v)`).
 6. **Valid Gregorian ISO 8601 basic UTC timestamps + `seq`**: generate with `date -u +%Y%m%dT%H%M%SZ` and increment `seq` (`0, 1, 2...`) when recording multiple probes for the same target within the same UTC second.

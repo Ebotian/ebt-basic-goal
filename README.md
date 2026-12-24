@@ -55,13 +55,18 @@ $$\text{FV (形式化验证, \texttt{fv})} \;>\; \text{实测 (实际环境实�
 ### 4. Structural Invariants & Auto-Derived RVTM / VCRM
 - **Dual Strict DAG (exact SCC cycle diagnostics)**: file/module dependency graph AND function call graph MUST be acyclic; iterative Kosaraju SCC isolates exact cycle members without blaming downstream acyclic tail nodes.
 - **Monotonic Layered Abstraction (Anti-Flat)**: every layer has a unique non-negative integer rank (`L0 < L1 < ... < Lk`); `L0` has zero efferent dependencies; upward dependencies are hard errors; flat layouts trigger errors/warnings; duplicate function names within a module are hard errors.
-- **Global ID Uniqueness & Non-Empty Plan**: IDs are unique across all 9 entity tables; empty projects fail closed unless populated (zero mandatory requirements require an explicit `#delta(kind: "scope", ...)` targeting a goal).
+- **Global ID Uniqueness & Non-Empty Plan**: IDs are unique across all 11 entity tables; empty projects fail closed unless populated (zero mandatory requirements require an explicit `#delta(kind: "scope", ...)` targeting a goal).
 - **High Cohesion / Low Coupling**: single-source specs auto-derive:
   - **VCRM** (`req-code` × RFC 2119 × `binary`/`formula` surfaces × `verify-tier` × `I/A/D/T` × verify level × `probe-rev` × declared probes)
   - **RVTM** (`Goal` → `req-code` → `verify-tier` → `Module/Fn` → `TODO` → direct per-tier `probe-run`s, displaying both **declared** and **executed** commands/`rev`)
+  - **Delivery Matrix** (`#cicd` live status + ordered `#commit` abstraction chain)
   - Diagnostics: **Requirement Scatter**, **Afferent/Efferent Coupling** ($C_a, C_e$), **Instability** ($I = C_e / (C_a + C_e)$), and **Intra-module Cohesion**.
 
-### 5. Document Contract & Traceable Probes
+### 5. Commit Chain & Mandatory CI/CD Discipline
+- **Abstraction-level commit chain (`#commit`)**: commits MUST form a linear, bottom-up topological chain aligned with abstraction layers (`L0` -> `L1` -> ... -> `Lk`, plus isolated `spec | ci | docs | release` commits and justified `cross-layer` commits). Monolithic mega-commits collapsing all layers, WIP/fixup noise, layer-inverted commits, and unverified commits fail validation.
+- **Mandatory CI/CD pipeline (`#cicd`)**: every `#goal` MUST define a real CI + CD specification (`ci-steps`, `cd-mode`, `cd-steps`, substantive `rollback`, `probe`) and pass workflow lint + a real `"live"` `#probe-run` (with non-empty run/log `artifact`) before `phase=post` closure.
+
+### 6. Document Contract & Traceable Probes
 - **Content priority**: Mathematical / Formal > Code-as-IaC > Structured KV-pair > minimal prose.
 - **Normative form**: RFC 2119 keywords + globally unique `req-code`, machine-introspectable via Typst compiler AST (`typst eval --in`).
 - **Fixed 4-Source evidence per goal**: every `#goal` MUST link all four kinds (`code`, `paper`, `probe`, `oss`) via `evidence.goals`.
@@ -105,27 +110,34 @@ typst eval --in main.typ --input phase=post '{
 typst eval --in main.typ 'query(<rvtm>).first().value' --pretty
 typst eval --in main.typ 'query(<vcrm>).first().value' --pretty
 typst eval --in main.typ 'query(<metrics>).first().value' --pretty
+typst eval --in main.typ 'query(<delivery>).first().value' --pretty
 ```
 
 ## Repository Structure
 
 ```text
 ebt-basic-goal/
+├── .github/
+│   └── workflows/
+│       └── ci.yml              # Automated lint, commit-chain, Typst gate & CD release pipeline
 ├── LICENSE
 ├── README.md
+├── tests/
+│   └── verify-skill.sh         # Typst >= 0.15 positive/negative gate & commit-chain test suite
 └── skills/
     └── ebt-basic-goal/
         ├── SKILL.md
         ├── references/
         │   ├── algorithm-priors.md
+        │   ├── commit-cicd.md
         │   ├── rvtm-vcrm.md
         │   └── typst-eval.md
         └── assets/
             ├── template/       # Clean fail-closed starter (main.typ + lib/ + blank spec/ & state/)
             │   ├── main.typ
             │   ├── lib/        # schema.typ, graph.typ, rvtm.typ, checks.typ
-            │   ├── spec/       # Blank starter scaffolds
-            │   └── state/      # Blank starter scaffolds
+            │   ├── spec/       # Blank starter scaffolds (00-goal .. 50-delivery)
+            │   └── state/      # Blank starter scaffolds (todo, probes, commits, changelog)
             └── example/        # Worked streaming KLL quantile reference (spec/ + state/ only)
 ```
 
