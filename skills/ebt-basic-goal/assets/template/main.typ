@@ -2,7 +2,7 @@
 // Emits static metadata from spec/* and state/*, then runs ONE #context pass
 // to derive <check-report>, <vcrm>, <rvtm>, and <metrics> and render live views.
 
-#import "lib/checks.typ": evaluate-all, render-dashboard, render-vcrm, render-rvtm, render-coupling
+#import "lib/checks.typ": evaluate-all, render-dashboard, render-vcrm, render-rvtm, render-coupling, render-delivery
 
 #set document(title: "ebt-basic-goal Specification")
 #set page(paper: "a4", margin: (x: 16mm, y: 16mm))
@@ -33,6 +33,8 @@
   let todos = query(<todo>).map(m => m.value)
   let probes = query(<probe-run>).map(m => m.value)
   let deltas = query(<delta>).map(m => m.value)
+  let cicds = query(<cicd>).map(m => m.value)
+  let commits = query(<commit>).map(m => m.value)
 
   let res = evaluate-all(
     phase: phase,
@@ -46,6 +48,8 @@
     todos: todos,
     probes: probes,
     deltas: deltas,
+    cicds: cicds,
+    commits: commits,
   )
 
   // Emit labels directly on metadata(...) inside #context (Typst 0.15 requirement).
@@ -54,11 +58,14 @@
     #metadata(res.vcrm) <vcrm>
     #metadata(res.rvtm) <rvtm>
     #metadata(res.metrics) <metrics>
+    #metadata(res.delivery) <delivery>
     #render-dashboard(res.report, res.metrics)
     == VCRM (Verification Cross-Reference Matrix — IADT)
     #render-vcrm(res.vcrm)
     == RVTM (Requirements Verification Traceability Matrix)
     #render-rvtm(res.rvtm)
+    == Commit Chain & CI/CD Delivery Matrix
+    #render-delivery(res.delivery)
     == Coupling & Cohesion Diagnostics
     #render-coupling(res.metrics)
   ]
@@ -72,10 +79,12 @@
 #include "spec/20-algorithm.typ"
 #include "spec/30-topology.typ"
 #include "spec/40-requirements.typ"
+#include "spec/50-delivery.typ"
 
 #pagebreak()
 
 // L2: High-frequency dynamic execution state layer
 #include "state/todo.typ"
 #include "state/probes.typ"
+#include "state/commits.typ"
 #include "state/changelog.typ"

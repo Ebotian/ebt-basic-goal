@@ -348,3 +348,158 @@
     ),
   )
 }
+
+// Find chronologically latest "live" probe targeting a #cicd specification.
+#let latest-cicd-probe(cicd, probes) = {
+  let p = latest-probe-for-tier(cicd.id, "live", probes)
+  let rogue-fail = probes.any(pr => cicd.id in pr.targets and pr.at("tier", default: "") != "live" and pr.status == "fail")
+  if p == none {
+    (
+      probe: none,
+      status: if rogue-fail { "fail" } else { "untested" },
+      cmd_matched: false,
+      artifact_present: false,
+      executed_cmd: none,
+      executed_rev: none,
+      artifact: none,
+    )
+  } else {
+    let matched = (
+      cicd.probe.trim() != ""
+      and p.cmd.trim() != ""
+      and p.cmd.trim() == cicd.probe.trim()
+      and p.probe_rev == cicd.probe_rev
+    )
+    let art-ok = p.artifact.trim() != ""
+    let st = if rogue-fail or p.status == "fail" {
+      "fail"
+    } else if not matched {
+      "stale"
+    } else {
+      p.status
+    }
+    (
+      probe: p,
+      status: st,
+      cmd_matched: matched,
+      artifact_present: art-ok,
+      executed_cmd: p.cmd,
+      executed_rev: p.probe_rev,
+      artifact: p.artifact,
+    )
+  }
+}
+
+// Derive linear commit chain ordering and CI/CD delivery traceability matrix.
+#let derive-delivery(cicds, commits, probes) = {
+  let commit-by-id = (:)
+  let children-map = (:)
+  for c in commits {
+    commit-by-id.insert(c.id, c)
+    children-map.insert(c.id, ())
+  }
+  for c in commits {
+    if c.parent != none and c.parent in children-map {
+      let ch = children-map.at(c.parent)
+      ch.push(c.id)
+      children-map.insert(c.parent, ch)
+    }
+  }
+  let probe-by-id = (:)
+  for p in probes {
+    probe-by-id.insert(p.id, p)
+  }
+
+  let roots = commits.filter(c => c.parent == none)
+  let has-fork = children-map.values().any(ch => ch.len() > 1)
+  let ordered = ()
+  if roots.len() == 1 and not has-fork {
+    let visited = (:)
+    let cur = roots.at(0).id
+    while cur != none and cur not in visited {
+      visited.insert(cur, true)
+      ordered.push(cur)
+      let ch = children-map.at(cur, default: ())
+      if ch.len() == 1 {
+        cur = ch.at(0)
+      } else {
+        cur = none
+      }
+    }
+  }
+  let chain-linear = commits.len() == 0 or (roots.len() == 1 and not has-fork and ordered.len() == commits.len())
+  let chain-tip = if chain-linear and ordered.len() > 0 { ordered.last() } else { none }
+
+  let ordered-set = (:)
+  for cid in ordered {
+    ordered-set.insert(cid, true)
+  }
+  let display-ids = ordered
+  for c in commits {
+    if c.id not in ordered-set {
+      display-ids.push(c.id)
+    }
+  }
+
+  let idx-by-id = (:)
+  if chain-linear {
+    for (i, cid) in ordered.enumerate() {
+      idx-by-id.insert(cid, i + 1)
+    }
+  }
+
+  let commit-rows = display-ids.map(cid => {
+    let c = commit-by-id.at(cid)
+    let probe-ok = c.probes.len() > 0 and c.probes.all(pid => pid in probe-by-id and probe-by-id.at(pid).status == "pass")
+    (
+      index: idx-by-id.at(cid, default: none),
+      id: c.id,
+      sha: c.sha,
+      parent: c.parent,
+      ts: c.ts,
+      kind: c.kind,
+      scope: c.scope,
+      subject: c.subject,
+      abstraction: c.abstraction,
+      modules: c.modules,
+      todos: c.todos,
+      reqs: c.reqs,
+      cicds: c.cicds,
+      probes: c.probes,
+      ci_status: c.ci_status,
+      ci_ref: c.ci_ref,
+      probe_ok: probe-ok,
+    )
+  })
+
+  let cicd-rows = cicds.map(ci => {
+    let dp = latest-cicd-probe(ci, probes)
+    let p = dp.probe
+    let cids = commits.filter(cm => ci.id in cm.cicds).map(cm => cm.id)
+    (
+      cicd_id: ci.id,
+      goals: ci.goals,
+      provider: ci.provider,
+      configs: ci.configs,
+      cd_mode: ci.cd_mode,
+      declared_cmd: ci.probe,
+      declared_rev: ci.probe_rev,
+      executed_cmd: dp.executed_cmd,
+      executed_rev: dp.executed_rev,
+      cmd_matched: dp.cmd_matched,
+      artifact_present: dp.artifact_present,
+      artifact: dp.artifact,
+      latest_probe_id: if p != none { p.id } else { none },
+      latest_status: dp.status,
+      commit_ids: cids,
+    )
+  })
+
+  (
+    chain_linear: chain-linear,
+    chain_tip: chain-tip,
+    commit_order: ordered,
+    commits: commit-rows,
+    cicd: cicd-rows,
+  )
+}

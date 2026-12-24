@@ -2,7 +2,7 @@
 // Zero external dependencies. Invoked inside ONE #context block in main.typ.
 
 #import "graph.typ": dedup-arr, kahn-check, parent-dir, path-depth
-#import "rvtm.typ": owner-module, latest-probe-for, derive-vcrm, derive-rvtm, derive-coupling-metrics
+#import "rvtm.typ": owner-module, latest-probe-for, derive-vcrm, derive-rvtm, derive-coupling-metrics, derive-delivery
 
 #let RFC2119 = (
   "MUST", "MUST NOT", "SHALL", "SHALL NOT",
@@ -23,7 +23,14 @@
 #let TODO-STATUSES = ("pending", "active", "blocked", "verified", "dropped")
 #let PROBE-STATUSES = ("pass", "fail", "skip")
 #let DELTA-KINDS = ("amend", "scope", "tradeoff", "prune")
+#let CD-MODES = ("artifact", "package", "release", "deploy")
+#let COMMIT-KINDS = ("feat", "fix", "refactor", "perf", "test", "ci", "build", "docs", "chore")
+#let META-ABSTRACTIONS = ("spec", "ci", "docs", "release", "cross-layer")
+#let CI-STATUSES = ("pass", "covered", "pending", "fail")
 #let UTC-RE = regex("^[0-9]{8}T[0-9]{6}Z$")
+#let SHA-RE = regex("^[0-9a-f]{7,40}$")
+#let WIP-SUBJECT-RE = regex("^(wip|fixup!|squash!|tmp|temp)(\\s|:|$)")
+#let BANNED-COMMIT-SUBJECTS = ("wip", "fix", "fixed", "update", "updates", "changes", "typo", "misc", "cleanup", "test", "temp", "tmp", "asdf")
 
 #let _to-s(v) = {
   if type(v) == str { v }
@@ -90,6 +97,8 @@
   todos: (),
   probes: (),
   deltas: (),
+  cicds: (),
+  commits: (),
 ) = {
   let errors = ()
   let warnings = ()
@@ -110,6 +119,8 @@
   let (e7, todo-map, go7) = _check-unique-ids("todo", todos, errors, global-owner); errors = e7; global-owner = go7
   let (e8, probe-map, go8) = _check-unique-ids("probe-run", probes, errors, global-owner); errors = e8; global-owner = go8
   let (e9, delta-map, go9) = _check-unique-ids("delta", deltas, errors, global-owner); errors = e9; global-owner = go9
+  let (e10, cicd-map, go10) = _check-unique-ids("cicd", cicds, errors, global-owner); errors = e10; global-owner = go10
+  let (e11, commit-map, go11) = _check-unique-ids("commit", commits, errors, global-owner); errors = e11; global-owner = go11
 
   // 3. Non-empty project invariants (fail closed on empty starter/plan)
   if goals.len() == 0 {
@@ -120,6 +131,9 @@
   }
   if reqs.len() == 0 {
     errors.push("project must define at least one #req")
+  }
+  if cicds.len() == 0 {
+    errors.push("project must define at least one #cicd pipeline specification (CI + CD are mandatory)")
   }
 
   // Lookup dicts + layer rank / module function uniqueness checks
@@ -168,6 +182,18 @@
   let todo-by-id = (:)
   for t in todos {
     todo-by-id.insert(t.id, t)
+  }
+  let cicd-by-id = (:)
+  for ci in cicds {
+    cicd-by-id.insert(ci.id, ci)
+  }
+  let commit-by-id = (:)
+  for c in commits {
+    commit-by-id.insert(c.id, c)
+  }
+  let probe-by-id = (:)
+  for p in probes {
+    probe-by-id.insert(p.id, p)
   }
 
   // 4. Enums, non-hollow goals, probe fields, strict UTC timestamps & tie-conflict check
@@ -358,6 +384,57 @@
     }
   }
 
+  for ci in cicds {
+    if ci.goals.len() == 0 {
+      errors.push("cicd '" + ci.id + "': must link at least one goal via goals:")
+    }
+    for gid in ci.goals {
+      if gid not in goal-map {
+        errors.push("cicd '" + ci.id + "': unknown goal '" + _to-s(gid) + "'")
+      }
+    }
+    if type(ci.provider) != str or ci.provider.trim() == "" {
+      errors.push("cicd '" + ci.id + "': provider must be non-empty")
+    }
+    if ci.configs.len() == 0 {
+      errors.push("cicd '" + ci.id + "': configs must list at least one relative pipeline file path")
+    } else {
+      for cfg in ci.configs {
+        if type(cfg) != str or cfg.trim() == "" or cfg.trim().starts-with("/") {
+          errors.push("cicd '" + ci.id + "': config path '" + _to-s(cfg) + "' must be a non-empty relative path")
+        }
+      }
+    }
+    if ci.triggers.len() == 0 or ci.triggers.any(tr => type(tr) != str or tr.trim() == "") {
+      errors.push("cicd '" + ci.id + "': triggers must be a non-empty array of trigger names")
+    }
+    if ci.ci_steps.len() == 0 or ci.ci_steps.any(st => type(st) != str or st.trim() == "") {
+      errors.push("cicd '" + ci.id + "': ci-steps must be a non-empty array")
+    }
+    if ci.cd_mode not in CD-MODES {
+      errors.push("cicd '" + ci.id + "': invalid cd-mode '" + _to-s(ci.cd_mode) + "' (expected " + CD-MODES.join("|") + ")")
+    }
+    if ci.cd_steps.len() == 0 or ci.cd_steps.any(st => type(st) != str or st.trim() == "") {
+      errors.push("cicd '" + ci.id + "': cd-steps must be a non-empty array")
+    }
+    let rb = if type(ci.rollback) == str { ci.rollback.trim() } else { "" }
+    if rb == "" or lower(rb) in BANNED-JUSTIFICATIONS or rb.len() < 12 {
+      errors.push("cicd '" + ci.id + "': rollback must be substantive (>= 12 chars, non-placeholder)")
+    }
+    if type(ci.probe) != str or ci.probe.trim() == "" {
+      errors.push("cicd '" + ci.id + "': probe command must be non-empty")
+    }
+    if type(ci.probe_rev) != int or ci.probe_rev < 1 {
+      errors.push("cicd '" + ci.id + "': probe-rev must be an integer >= 1 (got " + _to-s(ci.probe_rev) + ")")
+    }
+  }
+
+  for g in goals {
+    if not cicds.any(ci => g.id in ci.goals) {
+      errors.push("goal '" + g.id + "': missing #cicd pipeline specification linked via cicd.goals")
+    }
+  }
+
   // 5. Fixed 4-source evidence completeness per goal (cannot be bypassed by empty field)
   for g in goals {
     let goal-ev-kinds = (:)
@@ -541,12 +618,19 @@
       errors.push("probe-run '" + p.id + "': targets must not be empty")
     }
     for tid in p.targets {
-      if tid not in req-map and tid not in todo-map {
-        errors.push("probe-run '" + p.id + "': target '" + tid + "' is neither a req nor a todo")
+      if tid not in req-map and tid not in todo-map and tid not in cicd-map {
+        errors.push("probe-run '" + p.id + "': target '" + tid + "' is neither a req, todo, nor cicd")
       } else if tid in req-by-id and p.tier in VERIFY-TIERS {
         let tr = req-by-id.at(tid)
         if p.tier not in tr.verify_tier {
           errors.push("probe-run '" + p.id + "': tier '" + p.tier + "' is not declared in target req '" + tid + "' verify-tier (" + _join-s(tr.verify_tier, ", ") + ")")
+        }
+      } else if tid in cicd-by-id {
+        if p.tier in VERIFY-TIERS and p.tier != "live" {
+          errors.push("probe-run '" + p.id + "': target cicd '" + tid + "' requires tier 'live' (got '" + p.tier + "')")
+        }
+        if p.status == "pass" and p.artifact.trim() == "" {
+          errors.push("probe-run '" + p.id + "': passing cicd probe for '" + tid + "' requires non-empty artifact (CI run URL/ID or log path)")
         }
       }
     }
@@ -626,6 +710,211 @@
     let has-scope-waiver = deltas.any(d => d.kind == "scope" and d.targets.any(tid => tid in goal-map))
     if not has-scope-waiver {
       errors.push("zero mandatory (MUST/SHALL/REQUIRED) requirements declared; add at least one or justify with #delta(kind: \"scope\", targets: (\"<goal-id>\",))")
+    }
+  }
+
+  // 9b. Abstraction-level commit chain & CI/CD delivery validation
+  let delivery = derive-delivery(cicds, commits, probes)
+  let commit-edges = ()
+  let children-by-parent = (:)
+  let seen-shas = (:)
+  for c in commits {
+    if type(c.sha) != str or lower(c.sha.trim()).match(SHA-RE) == none {
+      errors.push("commit '" + c.id + "': sha '" + _to-s(c.sha) + "' must be a 7..40 hex git SHA")
+    } else {
+      let nsha = lower(c.sha.trim())
+      if nsha in seen-shas {
+        errors.push("commit '" + c.id + "': duplicate sha '" + nsha + "' (already used by '" + seen-shas.at(nsha) + "')")
+      } else {
+        seen-shas.insert(nsha, c.id)
+      }
+    }
+    if not is-valid-utc(c.ts) {
+      errors.push("commit '" + c.id + "': ts '" + _to-s(c.ts) + "' is not a valid ISO 8601 basic UTC timestamp (YYYYMMDDTHHMMSSZ)")
+    }
+    if c.kind not in COMMIT-KINDS {
+      errors.push("commit '" + c.id + "': invalid kind '" + _to-s(c.kind) + "' (expected " + COMMIT-KINDS.join("|") + ")")
+    }
+    if type(c.scope) != str or c.scope.trim() == "" {
+      errors.push("commit '" + c.id + "': scope must be non-empty")
+    }
+    let subj = if type(c.subject) == str { c.subject.trim() } else { "" }
+    let lsubj = lower(subj)
+    if subj.len() < 10 or lsubj in BANNED-COMMIT-SUBJECTS or lsubj.match(WIP-SUBJECT-RE) != none {
+      errors.push("commit '" + c.id + "': subject must be descriptive (>= 10 chars, no WIP/fixup/noise subjects; got '" + subj + "')")
+    }
+    if c.ci_status not in CI-STATUSES {
+      errors.push("commit '" + c.id + "': invalid ci-status '" + _to-s(c.ci_status) + "' (expected " + CI-STATUSES.join("|") + ")")
+    } else if c.ci_status == "pass" and c.ci_ref.trim() == "" {
+      errors.push("commit '" + c.id + "': ci-status 'pass' requires non-empty ci-ref (CI run URL/ID or local verification artifact)")
+    }
+    if c.parent != none {
+      if c.parent not in commit-map {
+        errors.push("commit '" + c.id + "': unknown parent commit '" + _to-s(c.parent) + "'")
+      } else {
+        commit-edges.push((c.id, c.parent))
+        let ch = children-by-parent.at(c.parent, default: ())
+        ch.push(c.id)
+        children-by-parent.insert(c.parent, ch)
+      }
+    }
+    for mid in c.modules {
+      if mid not in mod-map {
+        errors.push("commit '" + c.id + "': unknown module '" + _to-s(mid) + "'")
+      }
+    }
+    for tid in c.todos {
+      if tid not in todo-map {
+        errors.push("commit '" + c.id + "': unknown todo '" + _to-s(tid) + "'")
+      } else if todo-by-id.at(tid).status == "dropped" {
+        errors.push("commit '" + c.id + "': cannot reference dropped todo '" + tid + "'")
+      }
+    }
+    for rid in c.reqs {
+      if rid not in req-map {
+        errors.push("commit '" + c.id + "': unknown req '" + _to-s(rid) + "'")
+      }
+    }
+    for cid in c.cicds {
+      if cid not in cicd-map {
+        errors.push("commit '" + c.id + "': unknown cicd '" + _to-s(cid) + "'")
+      }
+    }
+    for pid in c.probes {
+      if pid not in probe-map {
+        errors.push("commit '" + c.id + "': unknown probe '" + _to-s(pid) + "'")
+      } else if probe-by-id.at(pid).status != "pass" {
+        errors.push("commit '" + c.id + "': referenced probe '" + pid + "' is not passing (status=" + _to-s(probe-by-id.at(pid).status) + ")")
+      }
+    }
+
+    // Abstraction-level coherence & anti-mega-commit checks
+    if c.abstraction not in layer-by-id and c.abstraction not in META-ABSTRACTIONS {
+      errors.push("commit '" + c.id + "': invalid abstraction '" + _to-s(c.abstraction) + "' (expected a defined layer ID or " + META-ABSTRACTIONS.join("|") + ")")
+    } else if c.abstraction in layer-by-id {
+      if c.modules.len() == 0 {
+        errors.push("commit '" + c.id + "': layer abstraction '" + c.abstraction + "' must reference at least one module in that layer")
+      } else {
+        for mid in c.modules {
+          if mid in mod-by-id and mod-by-id.at(mid).layer != c.abstraction {
+            errors.push("commit '" + c.id + "': abstraction '" + c.abstraction + "' cannot mix module '" + mid + "' from layer '" + mod-by-id.at(mid).layer + "'")
+          }
+        }
+      }
+      if c.probes.len() == 0 {
+        errors.push("commit '" + c.id + "': layer commit '" + c.abstraction + "' must cite at least one passing #probe-run for bisectability")
+      }
+    } else if c.abstraction == "cross-layer" {
+      let c-layers = dedup-arr(c.modules.filter(mid => mid in mod-by-id).map(mid => mod-by-id.at(mid).layer))
+      if c-layers.len() < 2 {
+        errors.push("commit '" + c.id + "': abstraction 'cross-layer' requires modules spanning >= 2 layers (found " + str(c-layers.len()) + ")")
+      }
+      let crat = if type(c.rationale) == str { c.rationale.trim() } else { "" }
+      if crat == "" or lower(crat) in BANNED-JUSTIFICATIONS or crat.len() < 12 {
+        errors.push("commit '" + c.id + "': cross-layer commit requires substantive rationale (>= 12 chars, non-placeholder)")
+      }
+      if c.probes.len() == 0 {
+        errors.push("commit '" + c.id + "': cross-layer commit must cite at least one passing #probe-run for bisectability")
+      }
+      let split-code-commits = commits.filter(x => x.modules.len() > 0).len()
+      if used-layers.len() >= 2 and c-layers.len() >= used-layers.len() and not (c.kind == "refactor" and split-code-commits >= 2) {
+        errors.push("mega-commit violation: commit '" + c.id + "' collapses all " + str(c-layers.len()) + " used layers (" + c-layers.join(", ") + ") into a single commit; split by abstraction layer")
+      } else {
+        warnings.push("cross-layer commit: '" + c.id + "' spans layers (" + c-layers.join(", ") + ") — verify it cannot be decomposed cleanly")
+      }
+    } else {
+      // Meta-abstraction plane: spec | ci | docs | release
+      if c.modules.len() > 0 {
+        errors.push("commit '" + c.id + "': meta abstraction '" + c.abstraction + "' must not mix production modules (" + c.modules.join(", ") + "); keep code and " + c.abstraction + " commits separate")
+      }
+      if c.abstraction == "ci" {
+        if c.cicds.len() == 0 {
+          errors.push("commit '" + c.id + "': abstraction 'ci' must reference at least one #cicd ID in cicds:")
+        }
+        if c.probes.len() == 0 {
+          errors.push("commit '" + c.id + "': abstraction 'ci' must cite at least one passing #probe-run")
+        }
+      }
+      if c.abstraction not in ("spec", "docs", "release") and c.modules.len() == 0 and c.todos.len() == 0 and c.reqs.len() == 0 and c.cicds.len() == 0 {
+        errors.push("commit '" + c.id + "': commit must reference at least one module, todo, req, or cicd")
+      }
+    }
+  }
+
+  let commit-dag = if commits.len() == 0 {
+    (acyclic: true, topo_order: (), cycle_nodes: (), cycle_sccs: (), blocked_nodes: ())
+  } else {
+    kahn-check(commits.map(c => c.id), commit-edges)
+  }
+  if commits.len() > 0 {
+    if not commit-dag.acyclic {
+      errors.push("commit chain cycle detected involving: " + commit-dag.cycle_nodes.join(", "))
+    }
+    let roots = commits.filter(c => c.parent == none)
+    if roots.len() != 1 {
+      errors.push("commit chain must have exactly 1 root (parent: none); found " + str(roots.len()))
+    }
+    for (pid, ch) in children-by-parent.pairs() {
+      if ch.len() > 1 {
+        errors.push("commit chain forks at '" + pid + "' (children: " + ch.join(", ") + "); rebase into a linear commit chain")
+      }
+    }
+    for c in commits {
+      if c.parent != none and c.parent in commit-by-id {
+        let par = commit-by-id.at(c.parent)
+        if is-valid-utc(c.ts) and is-valid-utc(par.ts) and c.ts < par.ts {
+          errors.push("commit '" + c.id + "': ts '" + c.ts + "' predates parent '" + par.id + "' ts '" + par.ts + "'")
+        }
+      }
+    }
+    if delivery.chain_linear {
+      let pos-map = (:)
+      for (idx, cid) in delivery.commit_order.enumerate() {
+        pos-map.insert(cid, idx)
+      }
+      let first-mod-pos = (:)
+      let first-todo-pos = (:)
+      let todo-commit-counts = (:)
+      for cid in delivery.commit_order {
+        let cm = commit-by-id.at(cid)
+        let p = pos-map.at(cid)
+        for mid in cm.modules {
+          if mid not in first-mod-pos {
+            first-mod-pos.insert(mid, p)
+          }
+        }
+        for tid in cm.todos {
+          if tid not in first-todo-pos {
+            first-todo-pos.insert(tid, p)
+          }
+          todo-commit-counts.insert(tid, todo-commit-counts.at(tid, default: 0) + 1)
+        }
+      }
+      for m in modules {
+        if m.id in first-mod-pos {
+          let mpos = first-mod-pos.at(m.id)
+          for dep in m.deps {
+            if dep in first-mod-pos and first-mod-pos.at(dep) > mpos {
+              errors.push("commit-chain topological violation: module '" + m.id + "' is committed in '" + delivery.commit_order.at(mpos) + "' before its dependency '" + dep + "' in '" + delivery.commit_order.at(first-mod-pos.at(dep)) + "'")
+            }
+          }
+        }
+      }
+      for t in todos {
+        if t.id in first-todo-pos {
+          let tpos = first-todo-pos.at(t.id)
+          for dep in t.deps {
+            if dep in first-todo-pos and first-todo-pos.at(dep) > tpos {
+              errors.push("commit-chain todo-order violation: todo '" + t.id + "' is committed in '" + delivery.commit_order.at(tpos) + "' before its dependency '" + dep + "' in '" + delivery.commit_order.at(first-todo-pos.at(dep)) + "'")
+            }
+          }
+        }
+      }
+      for (tid, cnt) in todo-commit-counts.pairs() {
+        if cnt > 3 and not deltas.any(d => tid in d.targets) {
+          warnings.push("possible commit micro-fragmentation: todo '" + tid + "' spans " + str(cnt) + " commits (> 3); consider squashing into coherent abstraction-level commits")
+        }
+      }
     }
   }
 
@@ -745,6 +1034,52 @@
         }
       }
     }
+    if commits.len() == 0 {
+      errors.push("post violation: commit chain is empty; record verified abstraction-level #commit entries in state/commits.typ")
+    } else {
+      for c in commits {
+        if c.ci_status in ("pending", "fail") {
+          errors.push("post violation: commit '" + c.id + "' has non-passing ci-status '" + _to-s(c.ci_status) + "'")
+        }
+      }
+      if delivery.chain_tip != none {
+        let tip = commit-by-id.at(delivery.chain_tip)
+        if tip.ci_status != "pass" {
+          errors.push("post violation: commit chain tip '" + tip.id + "' must have ci-status 'pass' with ci-ref (got '" + _to-s(tip.ci_status) + "')")
+        }
+      }
+      let committed-todos = (:)
+      let committed-reqs = (:)
+      let committed-cicds = (:)
+      for c in commits {
+        for tid in c.todos { committed-todos.insert(tid, true) }
+        for rid in c.reqs { committed-reqs.insert(rid, true) }
+        for cid in c.cicds { committed-cicds.insert(cid, true) }
+      }
+      for t in todos {
+        if t.status == "verified" and t.id not in committed-todos {
+          errors.push("post violation: verified todo '" + t.id + "' is not covered by any #commit in the commit chain")
+        }
+      }
+      for row in rvtm {
+        let r = req-by-id.at(row.req_id)
+        let active-todos = row.todo_statuses.filter(s => s != "dropped")
+        let req-obligated = r.rfc in MANDATORY-RFC or (active-todos.len() > 0 and (r.binary == true or r.formula == true))
+        if req-obligated and r.id not in committed-reqs {
+          errors.push("post violation: req '" + r.id + "' is not covered by any #commit in the commit chain")
+        }
+      }
+      for ci in cicds {
+        if ci.id not in committed-cicds {
+          errors.push("post violation: cicd '" + ci.id + "' is not covered by any #commit in the commit chain")
+        }
+      }
+    }
+    for crow in delivery.cicd {
+      if crow.latest_status != "pass" or not crow.cmd_matched or not crow.artifact_present {
+        errors.push("post violation: cicd '" + crow.cicd_id + "' lacks a matching passing 'live' probe-run with artifact (status=" + crow.latest_status + ", matched=" + _to-s(crow.cmd_matched) + ", artifact=" + _to-s(crow.artifact_present) + ")")
+      }
+    }
   }
 
   let ok = errors.len() == 0 and (not strict or warnings.len() == 0)
@@ -754,6 +1089,9 @@
   let live-reqs = reqs.filter(r => "live" in r.verify_tier).len()
   let binary-reqs = reqs.filter(r => r.binary == true).len()
   let formula-reqs = reqs.filter(r => r.formula == true).len()
+  let cicds-pass = delivery.cicd.filter(c => c.latest_status == "pass" and c.cmd_matched and c.artifact_present).len()
+  let commits-ci-pass = commits.filter(c => c.ci_status in ("pass", "covered")).len()
+  let commit-chain-valid = commit-dag.acyclic and delivery.chain_linear
 
   (
     report: (
@@ -782,6 +1120,11 @@
         todos_verified: verified-count,
         probes: probes.len(),
         deltas: deltas.len(),
+        cicds: cicds.len(),
+        cicds_pass: cicds-pass,
+        commits: commits.len(),
+        commits_ci_pass: commits-ci-pass,
+        commit_chain_valid: commit-chain-valid,
         module_dag_acyclic: mod-dag.acyclic,
         fn_dag_acyclic: fn-dag.acyclic,
         todo_dag_acyclic: todo-dag.acyclic,
@@ -792,6 +1135,7 @@
     vcrm: vcrm,
     rvtm: rvtm,
     metrics: metrics,
+    delivery: delivery,
   )
 }
 
@@ -819,11 +1163,11 @@
     )
     #v(4pt)
     #table(
-      columns: (0.9fr, 1fr, 1.1fr, 1.1fr, 0.9fr),
+      columns: (0.8fr, 0.95fr, 1fr, 1.05fr, 1.05fr, 0.85fr),
       stroke: 0.4pt + luma(200),
       inset: 4pt,
       fill: white,
-      [*Modules / Fns*], [*DAGs (Mod/Fn/Todo)*], [*Mandatory Pass*], [*Verify (FV / Live)*], [*Cohesion / Scatter*],
+      [*Modules / Fns*], [*DAGs (Mod/Fn/Todo)*], [*Mandatory Pass*], [*Verify (FV / Live)*], [*CI/CD & Commits*], [*Cohesion / Scatter*],
       raw(str(s.modules) + " / " + str(s.fns)),
       raw(
         (if s.module_dag_acyclic { "OK" } else { "CYCLE" }) + " / "
@@ -832,6 +1176,7 @@
       ),
       raw(str(s.mandatory_pass) + " / " + str(s.mandatory_reqs) + "  (TODOs " + str(s.todos_verified) + "/" + str(s.todos) + ")"),
       raw("fv=" + str(s.fv_reqs) + " (F=" + str(s.formula_reqs) + ")  live=" + str(s.live_reqs) + " (B=" + str(s.binary_reqs) + ")"),
+      raw("cicd=" + str(s.cicds_pass) + "/" + str(s.cicds) + "  cmt=" + str(s.commits) + " (" + (if s.commit_chain_valid { "OK" } else { "ERR" }) + ")"),
       raw("coh=" + str(s.avg_cohesion) + "  scat=" + str(s.avg_scatter)),
     )
     #if report.errors.len() > 0 {
@@ -948,4 +1293,69 @@
       raw(str(m.cohesion)),
     )).flatten(),
   )
+}
+
+#let render-delivery(delivery) = {
+  set text(size: 7pt)
+  let cicd-body = if delivery.cicd.len() == 0 {
+    (
+      table.cell(colspan: 7, text(fill: luma(120), "(no #cicd pipeline declared)")),
+    )
+  } else {
+    delivery.cicd.map(c => (
+      raw(c.cicd_id),
+      raw(c.provider),
+      raw(_join-s(c.configs, ", ")),
+      raw(c.cd_mode),
+      raw(if c.commit_ids.len() > 0 { _join-s(c.commit_ids, ", ") } else { "—" }),
+      raw(c.declared_cmd + " [r" + str(c.declared_rev) + "]"),
+      text(
+        fill: if c.latest_status == "pass" and c.cmd_matched and c.artifact_present { rgb("#2d6a4f") } else if c.latest_status in ("fail", "stale") { rgb("#9b2226") } else { luma(110) },
+        raw(c.latest_status + (if c.latest_probe_id != none { " (" + c.latest_probe_id + ")" } else { "" })),
+      ),
+    )).flatten()
+  }
+  let commit-body = if delivery.commits.len() == 0 {
+    (
+      table.cell(colspan: 9, text(fill: luma(120), "(no #commit entries recorded yet)")),
+    )
+  } else {
+    delivery.commits.map(cm => {
+      let idx-lbl = if cm.index != none { str(cm.index) } else { "?" }
+      let tgt-lbl = _join-s(cm.modules + cm.cicds, ", ")
+      (
+        raw(idx-lbl),
+        raw(cm.id),
+        raw(cm.sha),
+        raw(cm.abstraction),
+        raw(cm.kind + "(" + cm.scope + "): " + cm.subject),
+        raw(if tgt-lbl != "" { tgt-lbl } else { "—" }),
+        raw(if cm.reqs.len() > 0 { _join-s(cm.reqs, ", ") } else { "—" }),
+        raw(if cm.probes.len() > 0 { _join-s(cm.probes, ", ") } else { "—" }),
+        text(
+          fill: if cm.ci_status == "pass" { rgb("#2d6a4f") } else if cm.ci_status == "covered" { rgb("#2b6cb0") } else if cm.ci_status == "fail" { rgb("#9b2226") } else { luma(110) },
+          raw(cm.ci_status),
+        ),
+      )
+    }).flatten()
+  }
+  [
+    #table(
+      columns: (auto, auto, 0.9fr, auto, 0.7fr, 1.2fr, auto),
+      stroke: 0.4pt + luma(205),
+      inset: 3.5pt,
+      fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
+      table.header([*CI/CD*], [*Provider*], [*Configs*], [*CD*], [*Commits*], [*Declared Probe (rev)*], [*Live Status*]),
+      ..cicd-body,
+    )
+    #v(4pt)
+    #table(
+      columns: (18pt, auto, auto, auto, 1.3fr, 0.8fr, 0.7fr, 0.6fr, auto),
+      stroke: 0.4pt + luma(205),
+      inset: 3.2pt,
+      fill: (x, y) => if y == 0 { luma(238) } else if calc.even(y) { luma(249) } else { none },
+      table.header([*\#*], [*ID*], [*SHA*], [*Abs*], [*Kind(Scope): Subject*], [*Modules / CICDs*], [*Reqs*], [*Probes*], [*CI*]),
+      ..commit-body,
+    )
+  ]
 }

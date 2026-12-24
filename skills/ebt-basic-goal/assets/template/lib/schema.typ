@@ -489,3 +489,123 @@
     ]
   ]
 }
+
+// Mandatory CI/CD pipeline specification per goal (enforced by lib/checks.typ).
+#let cicd(
+  id: "",
+  goals: (),
+  provider: "",
+  configs: (),
+  triggers: (),
+  ci-steps: (),
+  cd-mode: "",
+  cd-steps: (),
+  rollback: "",
+  probe: "",
+  probe-rev: 1,
+) = {
+  let gs = _norm-array(goals)
+  let cfgs = _norm-array(configs)
+  let trigs = _norm-array(triggers)
+  let cis = _norm-array(ci-steps)
+  let cds = _norm-array(cd-steps)
+  let rec = (
+    id: id,
+    goals: gs,
+    provider: provider,
+    configs: cfgs,
+    triggers: trigs,
+    ci_steps: cis,
+    cd_mode: cd-mode,
+    cd_steps: cds,
+    rollback: rollback,
+    probe: probe,
+    probe_rev: probe-rev,
+  )
+  let cd-lbl = if cd-mode != "" { cd-mode } else { "missing" }
+  [
+    #metadata(rec) <cicd>
+    #_card("CICD", id, provider + " [cd:" + cd-lbl + "]", accent: rgb("#0b7285"))[
+      #_kv-grid((
+        ("Goals", if gs.len() > 0 { raw(_join-arr(gs, ", ")) } else { "—" }),
+        ("Configs", if cfgs.len() > 0 { raw(_join-arr(cfgs, ", ")) } else { "—" }),
+        ("Triggers", if trigs.len() > 0 { raw(_join-arr(trigs, ", ")) } else { "—" }),
+        ("CI Steps", if cis.len() > 0 { raw(_join-arr(cis, " -> ")) } else { "—" }),
+        ("CD Steps", if cds.len() > 0 { raw(_join-arr(cds, " -> ")) } else { "—" }),
+        ("Rollback", if rollback != "" { rollback } else { "—" }),
+        ("Probe", if probe != "" { raw(probe + " [rev " + _to-str(probe-rev) + "]") } else { "—" }),
+      ))
+    ]
+  ]
+}
+
+// Abstraction-level commit chain entry (uses `kind` rather than `type` to avoid shadowing Typst built-in `type(...)`).
+// Safe-by-default: kind, abstraction, and ci-status default to "" (fail validation unless explicitly set).
+#let commit(
+  id: "",
+  sha: "",
+  parent: none,
+  ts: "",
+  kind: "",
+  scope: "",
+  subject: "",
+  abstraction: "",
+  modules: (),
+  todos: (),
+  reqs: (),
+  cicds: (),
+  probes: (),
+  ci-status: "",
+  ci-ref: "",
+  rationale: "",
+) = {
+  let ms = _norm-array(modules)
+  let ts-arr = _norm-array(todos)
+  let rs = _norm-array(reqs)
+  let cs = _norm-array(cicds)
+  let ps = _norm-array(probes)
+  let rec = (
+    id: id,
+    sha: sha,
+    parent: parent,
+    ts: ts,
+    kind: kind,
+    scope: scope,
+    subject: subject,
+    abstraction: abstraction,
+    modules: ms,
+    todos: ts-arr,
+    reqs: rs,
+    cicds: cs,
+    probes: ps,
+    ci_status: ci-status,
+    ci_ref: ci-ref,
+    rationale: rationale,
+  )
+  let ccol = if ci-status == "pass" { rgb("#2d6a4f") }
+    else if ci-status == "covered" { rgb("#2b6cb0") }
+    else if ci-status == "fail" { rgb("#9b2226") }
+    else { rgb("#718096") }
+  let k-txt = if kind != "" { kind } else { "missing" }
+  let header = if kind != "" and (subject.starts-with(kind + "(") or subject.starts-with(kind + ":")) {
+    subject
+  } else if scope != "" {
+    k-txt + "(" + scope + "): " + subject
+  } else {
+    k-txt + ": " + subject
+  }
+  [
+    #metadata(rec) <commit>
+    #_card("CMT:" + upper(if ci-status != "" { ci-status } else { "missing" }), id, header, accent: ccol)[
+      #_kv-grid((
+        ("SHA / Parent", raw((if sha != "" { sha } else { "—" }) + " <- " + (if parent != none { _to-str(parent) } else { "(root)" }))),
+        ("UTC / Abs", raw((if ts != "" { ts } else { "—" }) + "  [" + (if abstraction != "" { abstraction } else { "missing" }) + "]")),
+        ("Modules", if ms.len() > 0 { raw(_join-arr(ms, ", ")) } else { "—" }),
+        ("TODOs / Reqs", raw((if ts-arr.len() > 0 { _join-arr(ts-arr, ", ") } else { "—" }) + " | " + (if rs.len() > 0 { _join-arr(rs, ", ") } else { "—" }))),
+        ("CICDs / Probes", raw((if cs.len() > 0 { _join-arr(cs, ", ") } else { "—" }) + " | " + (if ps.len() > 0 { _join-arr(ps, ", ") } else { "—" }))),
+        ("CI Ref", if ci-ref != "" { raw(ci-ref) } else { "—" }),
+        ..if rationale != "" { (("Rationale", rationale),) } else { () },
+      ))
+    ]
+  ]
+}
